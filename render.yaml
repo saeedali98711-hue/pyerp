@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: pyerp
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/ping
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: SERVER
+        value: waitress
+      - key: THREADS
+        value: "16"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: pyerp-db
+          property: connectionString
+
+databases:
+  - name: pyerp-db
+    plan: free
