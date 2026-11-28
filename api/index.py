@@ -4,6 +4,10 @@ Creates the database schema (and seed data) automatically on the first
 request, then hands every request to the WSGI application.
 """
 import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from erp import db, loader
 from erp.wsgi import application as _wsgi_app
@@ -31,5 +35,14 @@ def _init():
 
 
 def app(environ, start_response):
-    _init()
+    try:
+        _init()
+    except Exception as e:
+        detail = "".join(traceback.format_exception_only(type(e), e)).strip()
+        body = ("init failed: " + detail).encode("utf-8")
+        start_response("500 Internal Server Error", [
+            ("Content-Type", "text/plain; charset=utf-8"),
+            ("Content-Length", str(len(body))),
+        ])
+        return [body]
     return _wsgi_app(environ, start_response)
