@@ -1,12 +1,16 @@
-"""Vercel serverless entry point.
-
-Creates the database schema (and seed data) automatically on the first
-request, then hands every request to the WSGI application.
-"""
+"""Vercel serverless entry point."""
 import os
+import sys
+import traceback
 
-from erp import db, loader
-from erp.wsgi import application as _wsgi_app
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+_import_error = None
+try:
+    from erp import db, loader
+    from erp.wsgi import application as _wsgi_app
+except Exception:
+    _import_error = traceback.format_exc()
 
 _ready = False
 
@@ -30,6 +34,21 @@ def _init():
     _ready = True
 
 
+def _plain(start_response, code, text):
+    body = text.encode("utf-8")
+    start_response(f"{code} X", [
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("Content-Length", str(len(body))),
+    ])
+    return [body]
+
+
 def app(environ, start_response):
-    _init()
+    if _import_error:
+        return _plain(start_response, 500, "IMPORT ERROR:\n" + _import_error)
+    try:
+        _init()
+    except Exception as e:
+        detail = "".join(traceback.format_exception_only(type(e), e)).strip()
+        return _plain(start_response, 500, "INIT ERROR: " + detail)
     return _wsgi_app(environ, start_response)
