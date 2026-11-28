@@ -1,3 +1,4 @@
+# PATCHED-v2
 """Multi-dialect database layer (SQLite + PostgreSQL).
 
 Same public API as the original SQLite-only layer:
