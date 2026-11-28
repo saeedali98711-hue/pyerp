@@ -84,7 +84,9 @@ def application(environ, start_response):
             return _respond(start_response, 200, api.dumps({"status": "ok"}))
         if path.startswith("/print/"):
             return _serve_print(start_response, path[len("/print/"):])
-        return _respond(start_response, 404, api.dumps({"error": "not found"}))
+        if path.startswith("/api/"):
+            return _respond(start_response, 404, api.dumps({"error": "not found"}))
+        return _serve_file(start_response, "index.html")
 
     if method == "POST":
         if path in ("/api/rpc", "/jsonrpc", "/api"):
