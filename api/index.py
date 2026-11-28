@@ -1,16 +1,16 @@
-"""Vercel serverless entry point.
+"""Vercel serverless entry point for PyERP.
 
-Creates the database schema (and seed data) automatically on the first
-request, then hands every request to the WSGI application.
+Creates the database schema on the first request, then serves the app.
+All imports are lazy so a missing dependency returns a readable message
+instead of a bare 500.
 """
 import os
 import sys
 import traceback
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from erp import db, loader
-from erp.wsgi import application as _wsgi_app
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 _ready = False
 
@@ -28,21 +28,27 @@ def _init():
     global _ready
     if _ready:
         return
+    from erp import db, loader
     db.init_db(_database_url())
     loader.load_modules()
     loader.create_all_tables()
     _ready = True
 
 
+def _plain(start_response, code, text):
+    body = text.encode("utf-8")
+    start_response(f"{code} X", [
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("Content-Length", str(len(body))),
+    ])
+    return [body]
+
+
 def app(environ, start_response):
     try:
         _init()
+        from erp.wsgi import application
+        return application(environ, start_response)
     except Exception as e:
         detail = "".join(traceback.format_exception_only(type(e), e)).strip()
-        body = ("init failed: " + detail).encode("utf-8")
-        start_response("500 Internal Server Error", [
-            ("Content-Type", "text/plain; charset=utf-8"),
-            ("Content-Length", str(len(body))),
-        ])
-        return [body]
-    return _wsgi_app(environ, start_response)
+        return _plain(start_response, 500, "INIT ERROR: " + detail)
