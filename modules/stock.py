@@ -1,0 +1,687 @@
+﻿"""Inventory module: warehouses, locations, lots/expiry, stock moves,
+picking (receipts/deliveries), physical inventory (stock count), quants."""
+import datetime
+from erp.orm import BaseModel, registry
+from erp import fields as f
+
+manifest = {
+    "name": "المخزون",
+    "depends": ["product"],
+}
+
+
+class StockWarehouse(BaseModel):
+    _name = "stock.warehouse"
+    _description = "المستودع"
+    name = f.Char(string="الاسم", required=True)
+    code = f.Char(string="الاسم المختصر", required=True)
+    company_id = f.Many2one("res.company", string="الشركة")
+    active = f.Boolean(string="نشط", default=True)
+    _order = "name"
+
+
+class StockLocation(BaseModel):
+    _name = "stock.location"
+    _description = "الموقع"
+    name = f.Char(string="الاسم", required=True)
+    complete_name = f.Char(string="الاسم الكامل")
+    usage = f.Selection(
+        [("internal", "موقع داخلي"), ("customer", "موقع العميل"),
+         ("supplier", "موقع المورد"), ("inventory", "عجز/فقد المخزون"),
+         ("production", "الإنتاج"), ("transit", "عبور")],
+        string="نوع الموقع", default="internal")
+    warehouse_id = f.Many2one("stock.warehouse", string="المستودع")
+    active = f.Boolean(string="نشط", default=True)
+    _order = "complete_name"
+
+
+class StockLot(BaseModel):
+    """Lots / Serial numbers with shelf-life (expiry) tracking."""
+    _name = "stock.lot"
+    _description = "الدفعة/التشغيلة"
+    name = f.Char(string="رقم الدفعة/التشغيلة", required=True)
+    ref = f.Char(string="المرجع الداخلي")
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    company_id = f.Many2one("res.company", string="الشركة")
+    expiration_date = f.Date(string="تاريخ الصلاحية")
+    use_date = f.Date(string="يُستهلك قبل")
+    removal_date = f.Date(string="تاريخ الإزالة")
+    qty = f.Float(string="الكمية", default=0.0)
+    _order = "expiration_date"
+
+    @classmethod
+    def is_expired(cls, lot_id):
+        rec = cls.read(lot_id, load=False)[0]
+        if not rec["expiration_date"]:
+            return False
+        return rec["expiration_date"] < datetime.date.today().isoformat()
+
+
+class StockQuant(BaseModel):
+    _name = "stock.quant"
+    _description = "كمية المخزون"
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    product_lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
+    location_id = f.Many2one("stock.location", string="الموقع", required=True)
+    quantity = f.Float(string="الكمية المتاحة", default=0.0)
+    reserved = f.Float(string="المحجوز", default=0.0)
+    in_date = f.DateTime(string="تاريخ الدخول")
+    _order = "product_id"
+
+
+class StockMove(BaseModel):
+    _name = "stock.move"
+    _description = "حركة المخزون"
+    name = f.Char(string="البيان")
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    product_uom_qty = f.Float(string="الكمية", default=0.0)
+    price_unit = f.Float(string="سعر الوحدة", default=0.0)
+    product_lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
+    location_id = f.Many2one("stock.location", string="من", required=True)
+    location_dest_id = f.Many2one("stock.location", string="إلى", required=True)
+    picking_id = f.Many2one("stock.picking", string="إذن النقل")
+    state = f.Selection(
+        [("draft", "مسودة"), ("confirmed", "انتظار"),
+         ("done", "مكتمل"), ("cancel", "ملغى")],
+        string="الحالة", default="draft")
+    _order = "id desc"
+
+
+class StockPicking(BaseModel):
+    _name = "stock.picking"
+    _description = "إذن النقل"
+    name = f.Char(string="المرجع")
+    partner_id = f.Many2one("res.partner", string="جهة الاتصال")
+    picking_type = f.Selection(
+        [("incoming", "استلام"), ("outgoing", "شحن"),
+         ("internal", "نقل داخلي")],
+        string="نوع العملية", default="internal")
+    origin = f.Char(string="المستند المصدر")
+    branch_id = f.Many2one("res.branch", string="الفرع")
+    location_id = f.Many2one("stock.location", string="موقع المصدر")
+    location_dest_id = f.Many2one("stock.location", string="موقع الوجهة")
+    scheduled_date = f.Date(string="التاريخ المجدول")
+    state = f.Selection(
+        [("draft", "مسودة"), ("waiting", "انتظار"),
+         ("ready", "جاهز"), ("done", "مكتمل"), ("cancel", "ملغى")],
+        string="الحالة", default="draft")
+    move_ids = f.One2many("stock.move", "picking_id", string="العمليات")
+    _order = "id desc"
+
+    @classmethod
+    def _next_name(cls, prefix="WH"):
+        n = cls.search_count([]) + 1
+        return f"{prefix}/{n:05d}"
+
+    @classmethod
+    def create(cls, vals):
+        ptype = vals.get("picking_type", "internal")
+        prefix = {"incoming": "IN", "outgoing": "OUT"}.get(ptype, "WH")
+        vals.setdefault("name", cls._next_name(prefix))
+        vals.setdefault("scheduled_date", datetime.date.today().isoformat())
+        # auto set source/dest by type if missing
+        if ptype == "incoming" and not vals.get("location_dest_id"):
+            loc = registry.get("stock.location").search(
+                [("usage", "=", "internal")], limit=1)
+            vals["location_dest_id"] = loc[0] if loc else None
+            sup = registry.get("stock.location").search(
+                [("usage", "=", "supplier")], limit=1)
+            vals.setdefault("location_id", sup[0] if sup else None)
+        elif ptype == "outgoing" and not vals.get("location_id"):
+            loc = registry.get("stock.location").search(
+                [("usage", "=", "internal")], limit=1)
+            vals["location_id"] = loc[0] if loc else None
+            cus = registry.get("stock.location").search(
+                [("usage", "=", "customer")], limit=1)
+            vals.setdefault("location_dest_id", cus[0] if cus else None)
+        return super().create(vals)
+
+    @classmethod
+    def action_confirm(cls, oid):
+        cls.write(oid, {"state": "ready"})
+        cls.apply_routes(oid)
+        for mid in registry.get("stock.move").search([("picking_id", "=", oid)]):
+            mv = registry.get("stock.move").read(mid, load=False)[0]
+            price = mv["price_unit"] or registry.get("product.product").read(
+                mv["product_id"], load=False)[0]["standard_price"] or 0.0
+            registry.get("stock.move").write(mid, {"state": "confirmed", "price_unit": price})
+        cls.action_reserve(oid)
+        return True
+
+    @classmethod
+    def apply_routes(cls, oid):
+        """Apply pull rules: redirect a move's destination by product/category."""
+        rules = registry.get("stock.rule").search([("action", "=", "pull"), ("active", "=", True)])
+        if not rules:
+            return True
+        Move = registry.get("stock.move")
+        for mid in Move.search([("picking_id", "=", oid)]):
+            mv = Move.read(mid, load=False)[0]
+            prod = registry.get("product.product").read(mv["product_id"], load=False)[0]
+            for rid in rules:
+                r = registry.get("stock.rule").read(rid, load=False)[0]
+                match = ((r["product_id"] and r["product_id"] == mv["product_id"]) or
+                         (r["category_id"] and r["category_id"] == prod["categ_id"]))
+                if match:
+                    Move.write(mid, {"location_dest_id": r["dest_id"]})
+                    break
+        return True
+
+    @classmethod
+    def action_reserve(cls, oid):
+        """Reserve on-hand stock for outgoing/internal moves (FEFO by expiry)."""
+        picks = cls.read(oid)[0]
+        if picks["picking_type"] == "incoming":
+            return True
+        internal = _internal_location_ids()
+        for mid in registry.get("stock.move").search([("picking_id", "=", oid)]):
+            mv = registry.get("stock.move").read(mid, load=False)[0]
+            need = mv["product_uom_qty"] or 0.0
+            if need <= 0:
+                continue
+            # candidate quants at the source (internal) with available qty
+            cands = []
+            for q in registry.get("stock.quant").search(
+                    [("product_id", "=", mv["product_id"]),
+                     ("location_id", "in", internal)]):
+                qr = registry.get("stock.quant").read(q, load=False)[0]
+                avail = (qr["quantity"] or 0) - (qr["reserved"] or 0)
+                if avail > 0:
+                    exp = ""
+                    if qr["product_lot_id"]:
+                        exp = registry.get("stock.lot").read(
+                            qr["product_lot_id"], load=False)[0]["expiration_date"] or "9999"
+                    cands.append((exp, q, avail))
+            cands.sort(key=lambda x: x[0])  # FEFO
+            for exp, q, avail in cands:
+                if need <= 0:
+                    break
+                take = min(avail, need)
+                qr = registry.get("stock.quant").read(q, load=False)[0]
+                registry.get("stock.quant").write(q, {"reserved": (qr["reserved"] or 0) + take})
+                need -= take
+        return True
+
+    @classmethod
+    def action_done(cls, oid):
+        """Apply moves: adjust stock quants (by lot) and product qty (AVCO)."""
+        moves = registry.get("stock.move").search([("picking_id", "=", oid)])
+        for mid in moves:
+            mv = registry.get("stock.move").read(mid, load=False)[0]
+            registry.get("stock.move").write(mid, {"state": "done"})
+            price = mv["price_unit"] or 0.0
+            _adjust_quant(mv["product_id"], mv["product_lot_id"],
+                          mv["location_id"], -mv["product_uom_qty"], price, mv["name"])
+            _adjust_quant(mv["product_id"], mv["product_lot_id"],
+                          mv["location_dest_id"], mv["product_uom_qty"], price, mv["name"])
+        cls.write(oid, {"state": "done"})
+        # sync delivered quantities back to the sale order (if any)
+        so = registry.get("sale.order").search([("delivery_id", "=", oid)], limit=1)
+        if so:
+            for lid in registry.get("sale.order.line").search([("order_id", "=", so[0])]):
+                ln = registry.get("sale.order.line").read(lid, load=False)[0]
+                done_qty = 0.0
+                for mid in registry.get("stock.move").search(
+                        [("picking_id", "=", oid), ("product_id", "=", ln["product_id"]),
+                         ("state", "=", "done")]):
+                    done_qty += registry.get("stock.move").read(mid, load=False)[0]["product_uom_qty"] or 0
+                registry.get("sale.order.line").write(lid, {"qty_delivered": done_qty})
+        return True
+
+    @classmethod
+    def action_cancel(cls, oid):
+        cls.write(oid, {"state": "cancel"})
+        return True
+
+
+class StockInventoryLine(BaseModel):
+    """A counted line inside a physical inventory (stock count)."""
+    _name = "stock.inventory.line"
+    _description = "سطر الجرد"
+    inventory_id = f.Many2one("stock.inventory", string="الجرد", required=True)
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    product_lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
+    location_id = f.Many2one("stock.location", string="الموقع", required=True)
+    theoretical_qty = f.Float(string="الكمية المتوقعة", default=0.0)
+    counted_qty = f.Float(string="الكمية المعدودة", default=0.0)
+    difference = f.Float(string="الفرق", default=0.0)
+    _order = "id"
+
+
+class StockInventory(BaseModel):
+    """Physical Inventory / Stock Count (الجرد)."""
+    _name = "stock.inventory"
+    _description = "الجرد الفعلي"
+    name = f.Char(string="المرجع", readonly=True)
+    location_id = f.Many2one("stock.location", string="الموقع")
+    company_id = f.Many2one("res.company", string="الشركة")
+    date = f.Date(string="تاريخ الجرد")
+    state = f.Selection(
+        [("draft", "مسودة"), ("in_progress", "جارٍ"),
+         ("done", "مكتمل"), ("cancel", "ملغى")],
+        string="الحالة", default="draft")
+    note = f.Text(string="ملاحظات")
+    line_ids = f.One2many("stock.inventory.line", "inventory_id", string="سطور الجرد")
+    _order = "id desc"
+
+    @classmethod
+    def _next_name(cls):
+        return f"INV/{cls.search_count([]) + 1:05d}"
+
+    @classmethod
+    def create(cls, vals):
+        vals.setdefault("name", cls._next_name())
+        vals.setdefault("date", datetime.date.today().isoformat())
+        return super().create(vals)
+
+    @classmethod
+    def action_start(cls, oid):
+        """Fill counted lines with current on-hand quantities."""
+        cls.write(oid, {"state": "in_progress"})
+        inv = cls.read(oid)[0]
+        Line = registry.get("stock.inventory.line")
+        # clear existing lines
+        old = Line.search([("inventory_id", "=", oid)])
+        if old:
+            Line.unlink(old)
+        loc_domain = [("usage", "=", "internal")]
+        if inv["location_id"]:
+            loc_domain = [("id", "=", inv["location_id"])]
+        for q in registry.get("stock.quant").search(
+                [("location_id", "in", registry.get("stock.location").search(loc_domain))]):
+            qr = registry.get("stock.quant").read(q, load=False)[0]
+            if (qr["quantity"] or 0) == 0:
+                continue
+            Line.create({
+                "inventory_id": oid,
+                "product_id": qr["product_id"],
+                "product_lot_id": qr["product_lot_id"],
+                "location_id": qr["location_id"],
+                "theoretical_qty": qr["quantity"],
+                "counted_qty": qr["quantity"],
+                "difference": 0.0,
+            })
+        return True
+
+    @classmethod
+    def recompute(cls, oid):
+        for lid in registry.get("stock.inventory.line").search([("inventory_id", "=", oid)]):
+            ln = registry.get("stock.inventory.line").read(lid, load=False)[0]
+            registry.get("stock.inventory.line").write(lid, {
+                "difference": (ln["counted_qty"] or 0) - (ln["theoretical_qty"] or 0),
+            })
+        return True
+
+    @classmethod
+    def action_validate(cls, oid):
+        """Apply counted quantities to stock (create correcting moves)."""
+        cls.recompute(oid)
+        for lid in registry.get("stock.inventory.line").search([("inventory_id", "=", oid)]):
+            ln = registry.get("stock.inventory.line").read(lid, load=False)[0]
+            diff = ln["difference"] or 0.0
+            if diff == 0:
+                continue
+            loss = registry.get("stock.location").search(
+                [("usage", "=", "inventory")], limit=1)
+            _adjust_quant(ln["product_id"], ln["product_lot_id"],
+                          ln["location_id"], diff)
+            if loss:
+                _adjust_quant(ln["product_id"], ln["product_lot_id"],
+                              loss[0], -diff)
+        cls.write(oid, {"state": "done"})
+        return True
+
+    @classmethod
+    def action_cancel(cls, oid):
+        cls.write(oid, {"state": "cancel"})
+        return True
+
+
+def _adjust_quant(product_id, lot_id, location_id, delta, price=0.0, reference=""):
+    if not location_id or not delta:
+        return
+    Quant = registry.get("stock.quant")
+    domain = [("product_id", "=", product_id), ("location_id", "=", location_id)]
+    if lot_id:
+        domain.append(("product_lot_id", "=", lot_id))
+    existing = Quant.search(domain, limit=1)
+    if existing:
+        q = Quant.read(existing[0], load=False)[0]
+        Quant.write(existing[0], {"quantity": (q["quantity"] or 0) + delta})
+        if lot_id:
+            _sync_lot_qty(lot_id)
+    else:
+        Quant.create({"product_id": product_id, "product_lot_id": lot_id,
+                      "location_id": location_id, "quantity": delta,
+                      "in_date": datetime.datetime.now().isoformat(timespec="seconds")})
+        if lot_id:
+            _sync_lot_qty(lot_id)
+    _sync_product_qty(product_id)
+    # valuation (AVCO / standard) only for internal stock movements
+    loc = registry.get("stock.location").read(location_id, load=False)[0]
+    if loc["usage"] == "internal":
+        _post_valuation(product_id, delta, price, reference)
+
+
+def _post_valuation(product_id, delta, price, reference):
+    """Update average cost (AVCO) and record a valuation entry."""
+    prod = registry.get("product.product").read(product_id, load=False)[0]
+    method = prod["costing_method"] or "avg"
+    qty = (prod["qty_available"] or 0.0) - delta  # qty before this movement
+    avg = prod["avg_cost"] or 0.0
+    if method == "avg":
+        if delta > 0:
+            new_qty = qty + delta
+            new_avg = ((qty * avg) + (delta * price)) / new_qty if new_qty else price
+            value = delta * price
+        else:
+            new_avg = avg
+            value = delta * avg
+        registry.get("product.product").write(product_id, {
+            "avg_cost": round(new_avg, 4),
+            "standard_price": round(new_avg, 4),
+        })
+    else:  # standard
+        new_avg = prod["standard_price"] or 0.0
+        value = delta * new_avg
+    registry.get("product.product").write(product_id,
+        {"stock_value": round((prod["stock_value"] or 0.0) + value, 4)})
+    registry.get("stock.valuation").create({
+        "product_id": product_id, "quantity": delta,
+        "unit_cost": price if delta > 0 else new_avg,
+        "value": round(value, 4), "method": method, "reference": reference,
+    })
+
+
+def _internal_location_ids():
+    return registry.get("stock.location").search([("usage", "=", "internal")])
+
+
+def _sync_lot_qty(lot_id):
+    total = 0.0
+    internal = _internal_location_ids()
+    for q in registry.get("stock.quant").search(
+            [("product_lot_id", "=", lot_id), ("location_id", "in", internal)]):
+        rec = registry.get("stock.quant").read(q, load=False)[0]
+        total += rec["quantity"] or 0
+    registry.get("stock.lot").write(lot_id, {"qty": total})
+
+
+def _sync_product_qty(product_id):
+    total = 0.0
+    internal = _internal_location_ids()
+    for q in registry.get("stock.quant").search(
+            [("product_id", "=", product_id), ("location_id", "in", internal)]):
+        rec = registry.get("stock.quant").read(q, load=False)[0]
+        total += rec["quantity"] or 0
+    registry.get("product.product").write(product_id, {"qty_available": total})
+
+
+class StockReorderingRule(BaseModel):
+    """Reordering rule: keep a product's stock between min and max."""
+    _name = "stock.reordering.rule"
+    _description = "قاعدة إعادة الطلب"
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    location_id = f.Many2one("stock.location", string="الموقع", required=True)
+    warehouse_id = f.Many2one("stock.warehouse", string="المستودع")
+    product_min_qty = f.Float(string="الحد الأدنى", default=0.0)
+    product_max_qty = f.Float(string="الحد الأقصى", default=0.0)
+    qty_on_hand = f.Float(string="الكمية المتاحة", default=0.0)
+    qty_to_order = f.Float(string="الكمية المطلوبة", default=0.0)
+    active = f.Boolean(string="نشط", default=True)
+    company_id = f.Many2one("res.company", string="الشركة")
+    _order = "product_id"
+
+    @classmethod
+    def compute(cls, rid):
+        r = cls.read(rid, load=False)[0]
+        product = registry.get("product.product").read(r["product_id"], load=False)[0]
+        on_hand = product["qty_available"] or 0.0
+        cls.write(rid, {"qty_on_hand": on_hand})
+        max_q = r["product_max_qty"] or 0.0
+        to_order = max(0.0, max_q - on_hand) if on_hand < (r["product_min_qty"] or 0.0) else 0.0
+        cls.write(rid, {"qty_to_order": round(to_order, 2)})
+        return to_order
+
+    @classmethod
+    def action_order(cls, rid):
+        """Create a purchase order for the needed quantity from the vendor."""
+        to_order = cls.compute(rid)
+        if to_order <= 0:
+            return None
+        r = cls.read(rid)[0]
+        product = registry.get("product.product").read(r["product_id"], load=False)[0]
+        # find a vendor for this product
+        vendor = registry.get("res.partner").search([("supplier", "=", True)], limit=1)
+        if not vendor:
+            raise ValueError("لا يوجد مورد. أضف مورداً أولاً.")
+        PO = registry.get("purchase.order")
+        po = PO.create({"partner_id": vendor[0]})
+        registry.get("purchase.order.line").create({
+            "order_id": po,
+            "product_id": r["product_id"],
+            "product_qty": to_order,
+            "price_unit": product["standard_price"] or product["list_price"] or 0.0,
+        })
+        PO.recompute(po)
+        PO.action_confirm(po)
+        return po
+
+
+class StockScrap(BaseModel):
+    """Scrap (إتلاف) a product from a location to the scrap location."""
+    _name = "stock.scrap"
+    _description = "إتلاف منتج"
+    name = f.Char(string="المرجع", readonly=True)
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    product_lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
+    scrap_qty = f.Float(string="الكمية", default=0.0)
+    location_id = f.Many2one("stock.location", string="الموقع", required=True)
+    scrap_location_id = f.Many2one("stock.location", string="موقع الإتلاف")
+    company_id = f.Many2one("res.company", string="الشركة")
+    origin = f.Char(string="المصدر")
+    state = f.Selection(
+        [("draft", "مسودة"), ("done", "تم الإتلاف")],
+        string="الحالة", default="draft")
+    _order = "id desc"
+
+    @classmethod
+    def _next_name(cls):
+        return f"SCR/{cls.search_count([]) + 1:05d}"
+
+    @classmethod
+    def create(cls, vals):
+        vals.setdefault("name", cls._next_name())
+        if not vals.get("scrap_location_id"):
+            loc = registry.get("stock.location").search(
+                [("usage", "=", "inventory")], limit=1)
+            vals["scrap_location_id"] = loc[0] if loc else None
+        return super().create(vals)
+
+    @classmethod
+    def action_done(cls, oid):
+        s = cls.read(oid)[0]
+        if s["state"] == "done":
+            return True
+        _adjust_quant(s["product_id"], s["product_lot_id"],
+                      s["location_id"], -(s["scrap_qty"] or 0))
+        if s["scrap_location_id"]:
+            _adjust_quant(s["product_id"], s["product_lot_id"],
+                          s["scrap_location_id"], s["scrap_qty"] or 0)
+        cls.write(oid, {"state": "done"})
+        return True
+
+
+class StockPutawayRule(BaseModel):
+    """Putaway rule: where to store a product when it arrives."""
+    _name = "stock.putaway.rule"
+    _description = "قاعدة الإيداع"
+    name = f.Char(string="الاسم", required=True)
+    product_id = f.Many2one("product.product", string="المنتج")
+    category_id = f.Many2one("product.category", string="الفئة")
+    location_id = f.Many2one("stock.location", string="موقع الإيداع", required=True)
+    active = f.Boolean(string="نشط", default=True)
+    _order = "name"
+
+
+class StockRoute(BaseModel):
+    """A stock route grouping push/pull rules (مسار)."""
+    _name = "stock.route"
+    _description = "مسار المخزون"
+    name = f.Char(string="الاسم", required=True)
+    code = f.Char(string="الكود")
+    active = f.Boolean(string="نشط", default=True)
+    rule_ids = f.One2many("stock.rule", "route_id", string="القواعد")
+    _order = "name"
+
+
+class StockRule(BaseModel):
+    """A push/pull rule that moves stock between locations (قاعدة المسار)."""
+    _name = "stock.rule"
+    _description = "قاعدة المسار"
+    route_id = f.Many2one("stock.route", string="المسار", required=True)
+    action = f.Selection(
+        [("push", "دفع (Push)"), ("pull", "سحب (Pull)")],
+        string="الإجراء", default="pull")
+    product_id = f.Many2one("product.product", string="المنتج")
+    category_id = f.Many2one("product.category", string="الفئة")
+    source_id = f.Many2one("stock.location", string="من موقع", required=True)
+    dest_id = f.Many2one("stock.location", string="إلى موقع", required=True)
+    active = f.Boolean(string="نشط", default=True)
+    _order = "id"
+
+
+class StockValuation(BaseModel):
+    """Stock valuation entry (AVCO / standard) — تقييم المخزون."""
+    _name = "stock.valuation"
+    _description = "قيد تقييم المخزون"
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    quantity = f.Float(string="الكمية", default=0.0)
+    unit_cost = f.Float(string="تكلفة الوحدة", default=0.0)
+    value = f.Float(string="القيمة", default=0.0)
+    method = f.Char(string="الطريقة")
+    reference = f.Char(string="المرجع")
+    date = f.Date(string="التاريخ", default=lambda: datetime.date.today().isoformat())
+    _order = "id desc"
+
+    @classmethod
+    def by_product(cls, product_id=None):
+        domain = []
+        if product_id:
+            domain.append(("product_id", "=", product_id))
+        out = []
+        for vid in cls.search(domain, order="id"):
+            v = cls.read(vid, load=False)[0]
+            prod = registry.get("product.product").read(v["product_id"], load=False)[0]
+            out.append({
+                "product": prod["name"], "quantity": v["quantity"],
+                "unit_cost": v["unit_cost"], "value": v["value"],
+                "method": v["method"], "reference": v["reference"], "date": v["date"],
+            })
+        return out
+
+
+class StockReport(BaseModel):
+    """Inventory reports: on-hand balance, stock ledger, expiry."""
+    _name = "stock.report"
+    _description = "تقارير المخزون"
+    name = f.Char(string="العنوان")
+
+    @classmethod
+    def balance(cls):
+        """On-hand quantity per product/location/lot (internal locations only)."""
+        internal = _internal_location_ids()
+        out = []
+        for q in registry.get("stock.quant").search([("location_id", "in", internal)]):
+            qr = registry.get("stock.quant").read(q, load=False)[0]
+            if (qr["quantity"] or 0) == 0:
+                continue
+            prod = registry.get("product.product").read(qr["product_id"], load=False)[0]
+            loc = registry.get("stock.location").read(qr["location_id"], load=False)[0]
+            lot = None
+            if qr["product_lot_id"]:
+                lot = registry.get("stock.lot").read(qr["product_lot_id"], load=False)[0]["name"]
+            out.append({
+                "product": prod["name"],
+                "code": prod["default_code"],
+                "location": loc["complete_name"] or loc["name"],
+                "lot": lot or "",
+                "quantity": qr["quantity"],
+            })
+        return out
+
+    @classmethod
+    def ledger(cls, product_id=None):
+        """Stock movement history (done moves)."""
+        domain = [("state", "=", "done")]
+        if product_id:
+            domain.append(("product_id", "=", product_id))
+        out = []
+        for mid in registry.get("stock.move").search(domain, order="id"):
+            mv = registry.get("stock.move").read(mid, load=False)[0]
+            prod = registry.get("product.product").read(mv["product_id"], load=False)[0]
+            src = registry.get("stock.location").read(mv["location_id"], load=False)[0]
+            dst = registry.get("stock.location").read(mv["location_dest_id"], load=False)[0]
+            lot = ""
+            if mv["product_lot_id"]:
+                lot = registry.get("stock.lot").read(mv["product_lot_id"], load=False)[0]["name"]
+            out.append({
+                "reference": mv["name"],
+                "product": prod["name"],
+                "lot": lot,
+                "from": src["complete_name"] or src["name"],
+                "to": dst["complete_name"] or dst["name"],
+                "quantity": mv["product_uom_qty"],
+            })
+        return out
+
+    @classmethod
+    def valuation(cls, product_id=None):
+        """Stock valuation ledger (AVCO / standard)."""
+        return registry.get("stock.valuation").by_product(product_id)
+
+    @classmethod
+    def expiry(cls, days=30):
+        """Lots expiring within N days."""
+        import datetime
+        today = datetime.date.today()
+        horizon = today + datetime.timedelta(days=int(days))
+        out = []
+        for lid in registry.get("stock.lot").search([]):
+            lot = registry.get("stock.lot").read(lid, load=False)[0]
+            if not lot["expiration_date"]:
+                continue
+            exp = lot["expiration_date"]
+            if today.isoformat() <= exp <= horizon.isoformat():
+                prod = registry.get("product.product").read(lot["product_id"], load=False)[0]
+                out.append({
+                    "lot": lot["name"],
+                    "product": prod["name"],
+                    "expiration": exp,
+                    "quantity": lot["qty"],
+                    "days_left": (datetime.date.fromisoformat(exp) - today).days,
+                })
+        return sorted(out, key=lambda x: x["days_left"])
+
+
+def setup():
+    if not StockWarehouse.search([], limit=1):
+        wh = StockWarehouse.create({"name": "المستودع الرئيسي", "code": "WH"})
+        StockLocation.create({"name": "مخزون", "complete_name": "WH/مخزون",
+            "usage": "internal", "warehouse_id": wh})
+        StockLocation.create({"name": "الموردون", "complete_name": "الموردون",
+            "usage": "supplier", "warehouse_id": wh})
+        StockLocation.create({"name": "العملاء", "complete_name": "العملاء",
+            "usage": "customer", "warehouse_id": wh})
+        StockLocation.create({"name": "عجز المخزون", "complete_name": "عجز المخزون",
+            "usage": "inventory", "warehouse_id": wh})
+    # a demo lot with expiry for the sample product
+    if not StockLot.search([], limit=1):
+        prod = registry.get("product.product").search([], limit=1)
+        if prod:
+            StockLot.create({
+                "name": "دفعة-2026-001",
+                "product_id": prod[0],
+                "expiration_date": "2026-12-31",
+                "use_date": "2026-12-01",
+            })
