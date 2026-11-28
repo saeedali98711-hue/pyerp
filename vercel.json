@@ -1,10 +1,7 @@
 {
   "functions": {
     "api/index.py": {
-      "includeFiles": [
-        "erp/**",
-        "modules/**"
-      ],
+      "includeFiles": "erp/**,modules/**",
       "maxDuration": 30
     }
   },
