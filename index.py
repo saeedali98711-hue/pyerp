@@ -1,16 +1,11 @@
-"""Vercel serverless entry point."""
+"""Vercel serverless entry point for PyERP (diagnostic build v3)."""
 import os
 import sys
 import traceback
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-_import_error = None
-try:
-    from erp import db, loader
-    from erp.wsgi import application as _wsgi_app
-except Exception:
-    _import_error = traceback.format_exc()
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 _ready = False
 
@@ -28,6 +23,7 @@ def _init():
     global _ready
     if _ready:
         return
+    from erp import db, loader
     db.init_db(_database_url())
     loader.load_modules()
     loader.create_all_tables()
@@ -44,11 +40,16 @@ def _plain(start_response, code, text):
 
 
 def app(environ, start_response):
-    if _import_error:
-        return _plain(start_response, 500, "IMPORT ERROR:\n" + _import_error)
     try:
         _init()
+        from erp.wsgi import application
+        return application(environ, start_response)
     except Exception as e:
+        import erp.db as _db
+        head = open(_db.__file__, encoding="utf-8").readline().strip()
         detail = "".join(traceback.format_exception_only(type(e), e)).strip()
-        return _plain(start_response, 500, "INIT ERROR: " + detail)
-    return _wsgi_app(environ, start_response)
+        return _plain(start_response, 500,
+                      f"v3 db={_db.__file__} first={head}\nINIT ERROR: {detail}")
+
+
+handler = app
