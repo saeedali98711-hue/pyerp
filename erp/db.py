@@ -1,3 +1,4 @@
+# PATCHED-v2
 """Multi-dialect database layer (SQLite + PostgreSQL).
 
 Same public API as the original SQLite-only layer:
@@ -55,18 +56,8 @@ def _parse_pg(target):
         cfg = dict(target)
         cfg.pop("backend", None)
         return cfg
-    # URL form: postgres://user:pass@host:port/dbname
-    from urllib.parse import urlparse, unquote
-    u = urlparse(target)
-    cfg = {
-        "host": u.hostname or "127.0.0.1",
-        "port": u.port or 5432,
-        "dbname": (u.path or "/postgres").lstrip("/"),
-        "user": unquote(u.username) if u.username else "postgres",
-    }
-    if u.password:
-        cfg["password"] = unquote(u.password)
-    return cfg
+    # URL form: let psycopg2 parse the connection string itself
+    return target
 
 
 def backend():
@@ -99,7 +90,10 @@ def get_connection():
         raise RuntimeError("Database not initialized. Call init_db() first.")
     if _backend == "postgres":
         pg = _load_pg()
-        conn = pg.connect(**_pg_cfg)
+        if isinstance(_pg_cfg, str):
+            conn = pg.connect(_pg_cfg)
+        else:
+            conn = pg.connect(**_pg_cfg)
         from psycopg2.extras import RealDictCursor
         _local.conn = conn
         _local.dict_cursor = RealDictCursor

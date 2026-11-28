@@ -1,9 +1,4 @@
-"""Vercel serverless entry point for PyERP.
-
-Creates the database schema on the first request, then serves the app.
-All imports are lazy so a missing dependency returns a readable message
-instead of a bare 500.
-"""
+"""Vercel serverless entry point for PyERP (diagnostic build v3)."""
 import os
 import sys
 import traceback
@@ -50,5 +45,11 @@ def app(environ, start_response):
         from erp.wsgi import application
         return application(environ, start_response)
     except Exception as e:
+        import erp.db as _db
+        head = open(_db.__file__, encoding="utf-8").readline().strip()
         detail = "".join(traceback.format_exception_only(type(e), e)).strip()
-        return _plain(start_response, 500, "INIT ERROR: " + detail)
+        return _plain(start_response, 500,
+                      f"v3 db={_db.__file__} first={head}\nINIT ERROR: {detail}")
+
+
+handler = app
