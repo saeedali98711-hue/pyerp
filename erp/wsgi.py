@@ -81,7 +81,7 @@ def application(environ, start_response):
         if path.startswith("/static/"):
             return _serve_file(start_response, path[len("/static/"):])
         if path == "/api/ping":
-            return _respond(start_response, 200, api.dumps({"status": "ok"}))
+            return _respond(start_response, 200, api.dumps({"status": "ok", "v": 2}))
         if path.startswith("/print/"):
             return _serve_print(start_response, path[len("/print/"):])
         if path.startswith("/api/"):
