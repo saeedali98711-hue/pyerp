@@ -69,8 +69,14 @@ def _serve_print(start_response, rest):
 
 
 def application(environ, start_response):
-    method = environ.get("REQUEST_METHOD", "GET").upper()
+    boot = globals().get("_boot")
     path = environ.get("PATH_INFO", "/")
+    if boot is not None and (path.startswith("/api") or path.startswith("/print")):
+        try:
+            boot()
+        except Exception:
+            pass
+    method = environ.get("REQUEST_METHOD", "GET").upper()
 
     if method == "OPTIONS":
         start_response("204 No Content", [
@@ -85,7 +91,7 @@ def application(environ, start_response):
         if path.startswith("/static/"):
             return _serve_file(start_response, path[len("/static/"):])
         if path == "/api/ping":
-            return _respond(start_response, 200, api.dumps({"status": "ok", "v": 4}))
+            return _respond(start_response, 200, api.dumps({"status": "ok", "v": 5}))
         if path.startswith("/print/"):
             return _serve_print(start_response, path[len("/print/"):])
         if path.startswith("/api/"):

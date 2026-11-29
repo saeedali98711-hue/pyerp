@@ -1,4 +1,4 @@
-# PATCHED-v2
+﻿# PATCHED-v2
 """Multi-dialect database layer (SQLite + PostgreSQL).
 
 Same public API as the original SQLite-only layer:
@@ -93,7 +93,7 @@ def get_connection():
         dsn = _pg_cfg
         if isinstance(dsn, str):
             if "connect_timeout" not in dsn:
-                dsn += ("&" if "?" in dsn else "?") + "connect_timeout=15"
+                dsn += ("&" if "?" in dsn else "?") + "connect_timeout=3"
         last = None
         conn = None
         for attempt in range(2):
