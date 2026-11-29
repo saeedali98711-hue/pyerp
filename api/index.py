@@ -41,3 +41,7 @@ if not _ready:
         pass
 
 app = application
+
+from erp import api as _api  # noqa: E402
+
+_api._sessions_ready()

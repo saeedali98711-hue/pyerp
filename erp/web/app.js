@@ -9,14 +9,31 @@ try { AUTH_TOKEN = localStorage.getItem("pyerp_token"); } catch (e) {}
 
 function saveToken(t) { AUTH_TOKEN = t; try { t ? localStorage.setItem("pyerp_token", t) : localStorage.removeItem("pyerp_token"); } catch (e) {} }
 
+async function _post(payload) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch(API, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function rpc(model, method, args = [], kwargs = {}) {
-  const res = await fetch(API, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: "call_kw",
-      params: { model, method, args, kwargs, token: AUTH_TOKEN } }),
-  });
-  const data = await res.json();
+  const payload = { jsonrpc: "2.0", id: Date.now(), method: "call_kw",
+    params: { model, method, args, kwargs, token: AUTH_TOKEN } };
+  let data;
+  try {
+    data = await _post(payload);
+  } catch (e) {
+    data = await _post(payload);
+  }
   if (data.error) {
     if (data.error.code === 401) { saveToken(null); showLogin(); }
     throw new Error(data.error.message || data.error);
@@ -24,12 +41,14 @@ async function rpc(model, method, args = [], kwargs = {}) {
   return data.result;
 }
 async function rpcSys(method, params = {}) {
-  const res = await fetch(API, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method,
-      params: Object.assign({ token: AUTH_TOKEN }, params) }),
-  });
-  const data = await res.json();
+  const payload = { jsonrpc: "2.0", id: Date.now(), method,
+    params: Object.assign({ token: AUTH_TOKEN }, params) };
+  let data;
+  try {
+    data = await _post(payload);
+  } catch (e) {
+    data = await _post(payload);
+  }
   if (data.error) {
     if (data.error.code === 401) { saveToken(null); showLogin(); }
     throw new Error(data.error.message || data.error);

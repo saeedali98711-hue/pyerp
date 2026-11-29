@@ -1,4 +1,4 @@
-"""JSON-RPC style API dispatch (Odoo-like call_kw).
+﻿"""JSON-RPC style API dispatch (Odoo-like call_kw).
 
 Exposes generic CRUD + custom methods to the web client.
 """
@@ -50,81 +50,49 @@ def _get_model(model):
     return cls
 
 
-def _b64e(raw):
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _b64d(txt):
-    pad = "=" * (-len(txt) % 4)
-    return base64.urlsafe_b64decode(txt + pad)
-
-
-def _secret():
-    """Stable signing key across instances (env var or DB row)."""
-    global _SECRET
-    if _SECRET:
-        return _SECRET
-    env = os.environ.get("SECRET_KEY")
-    if env:
-        _SECRET = env.encode("utf-8")
-        return _SECRET
+def _sessions_ready():
     from . import db
-    try:
-        row = db.query_one("SELECT value FROM pyerp_config WHERE key = ?",
-                           ("secret",))
-        if row and row[0]:
-            _SECRET = str(row[0]).encode("utf-8")
-            return _SECRET
-    except Exception:
-        pass
-    key = secrets.token_hex(32)
-    try:
-        db.execute("CREATE TABLE IF NOT EXISTS pyerp_config "
-                   "(key VARCHAR PRIMARY KEY, value TEXT)")
-        db.execute("INSERT INTO pyerp_config (key, value) VALUES (?, ?)",
-                   ("secret", key))
-    except Exception:
-        pass
-    try:
-        row = db.query_one("SELECT value FROM pyerp_config WHERE key = ?",
-                           ("secret",))
-        if row and row[0]:
-            key = str(row[0])
-    except Exception:
-        pass
-    _SECRET = key.encode("utf-8")
-    return _SECRET
-
-
-def _sign(payload):
-    body = _b64e(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
-    sig = hmac.new(_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()
-    return f"{body}.{sig}"
+    db.execute("CREATE TABLE IF NOT EXISTS pyerp_session ("
+               "token VARCHAR PRIMARY KEY, user_id INTEGER, "
+               "login VARCHAR, exp DOUBLE PRECISION)")
 
 
 def _new_session(user_rec):
-    exp = time.time() + _SESSION_TTL
-    return _sign({"uid": user_rec["id"],
-                  "login": user_rec.get("login"),
-                  "exp": exp})
+    from . import db
+    _sessions_ready()
+    tok = secrets.token_hex(24)
+    db.execute("INSERT INTO pyerp_session (token, user_id, login, exp) "
+               "VALUES (?, ?, ?, ?)",
+               (tok, user_rec["id"], user_rec.get("login"),
+                time.time() + _SESSION_TTL))
+    return tok
 
 
 def _session_user(token):
-    if not token or "." not in token:
+    if not token:
         return None
-    body, _, sig = token.partition(".")
-    expected = hmac.new(_secret(), body.encode("ascii"),
-                        hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expected):
-        return None
+    from . import db
     try:
-        data = json.loads(_b64d(body))
+        row = db.query_one(
+            "SELECT user_id, login, exp FROM pyerp_session WHERE token = ?",
+            (token,))
     except Exception:
         return None
-    if data.get("exp", 0) < time.time():
+    if not row:
         return None
-    return {"user_id": data.get("uid"), "login": data.get("login"),
-            "exp": data.get("exp")}
+    exp = float(row[2])
+    if exp < time.time():
+        try:
+            db.execute("DELETE FROM pyerp_session WHERE token = ?", (token,))
+        except Exception:
+            pass
+        return None
+    try:
+        db.execute("UPDATE pyerp_session SET exp = ? WHERE token = ?",
+                   (time.time() + _SESSION_TTL, token))
+    except Exception:
+        pass
+    return {"user_id": row[0], "login": row[1], "exp": exp}
 
 
 def _audit(session, action, model, ids, data=None):
@@ -301,7 +269,12 @@ def dispatch(payload):
             return _ok(req_id, _login_result(user))
         if method == "logout":
             if token:
-                _SESSIONS.pop(token, None)
+                try:
+                    from . import db
+                    db.execute("DELETE FROM pyerp_session WHERE token = ?",
+                               (token,))
+                except Exception:
+                    pass
             return _ok(req_id, {"status": "ok"})
         if method == "authenticate":
             user = _do_login(params.get("login"), params.get("password"))
@@ -512,25 +485,36 @@ def _metrics():
     return {
         "uptime_seconds": int(now - _START_TIME),
         "backend": db.backend(),
-        "active_sessions": len(_SESSIONS),
+        "active_sessions": _count_sessions(),
         "models": len(registry.models),
         "records": counts,
     }
 
 
 def _purge_sessions():
-    now = time.time()
-    for tok in [t for t, s in _SESSIONS.items() if s["exp"] < now]:
-        _SESSIONS.pop(tok, None)
+    from . import db
+    try:
+        db.execute("DELETE FROM pyerp_session WHERE exp < ?", (time.time(),))
+    except Exception:
+        pass
+
+
+def _count_sessions():
+    from . import db
+    try:
+        r = db.query_one("SELECT COUNT(*) FROM pyerp_session")
+        return int(r[0]) if r else 0
+    except Exception:
+        return 0
 
 
 def _do_login(login, password):
     if not login or password is None:
-        raise ApiError("بيانات الدخول مطلوبة", 400)
+        raise ApiError("Ø¨ÙŠØ§Ù†Ø§Øª Ø§Ù„Ø¯Ø®ÙˆÙ„ Ù…Ø·Ù„ÙˆØ¨Ø©", 400)
     now = time.time()
     rec = _LOGIN_FAILS.get(login)
     if rec and rec[2] and rec[2] > now:
-        raise ApiError("تم حظر الدخول مؤقتاً. حاول بعد 5 دقائق", 429)
+        raise ApiError("ØªÙ… Ø­Ø¸Ø± Ø§Ù„Ø¯Ø®ÙˆÙ„ Ù…Ø¤Ù‚ØªØ§Ù‹. Ø­Ø§ÙˆÙ„ Ø¨Ø¹Ø¯ 5 Ø¯Ù‚Ø§Ø¦Ù‚", 429)
     User = registry.get("res.users")
     user = User.authenticate(login, password) if User else None
     if not user:
@@ -540,7 +524,7 @@ def _do_login(login, password):
         if rec[0] >= _MAX_FAILS:
             rec[2] = now + _LOCK_SECONDS
         _LOGIN_FAILS[login] = rec
-        raise ApiError("اسم المستخدم أو كلمة المرور غير صحيحة", 401)
+        raise ApiError("Ø§Ø³Ù… Ø§Ù„Ù…Ø³ØªØ®Ø¯Ù… Ø£Ùˆ ÙƒÙ„Ù…Ø© Ø§Ù„Ù…Ø±ÙˆØ± ØºÙŠØ± ØµØ­ÙŠØ­Ø©", 401)
     _LOGIN_FAILS.pop(login, None)
     return user
 
@@ -582,14 +566,14 @@ def _import_csv(model, csv_text):
                 try: vals[k] = float(v)
                 except Exception: vals[k] = None
             elif isinstance(field, f.Boolean):
-                vals[k] = v.strip().lower() in ("1", "true", "نعم", "yes")
+                vals[k] = v.strip().lower() in ("1", "true", "Ù†Ø¹Ù…", "yes")
             else:
                 vals[k] = v
         try:
             cls.create(vals)
             created += 1
         except Exception as e:
-            errors.append(f"سطر {i}: {e}")
+            errors.append(f"Ø³Ø·Ø± {i}: {e}")
     return {"created": created, "errors": errors}
 
 

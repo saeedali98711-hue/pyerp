@@ -1,4 +1,4 @@
-"""Production WSGI application (served by waitress).
+﻿"""Production WSGI application (served by waitress).
 
 Reuses the same routing/API as the stdlib server but runs on a real
 production server with a thread pool, suitable for concurrent load.
@@ -46,7 +46,12 @@ def _serve_file(start_response, rel):
     ctype = _CONTENT_TYPES.get(ext, "application/octet-stream")
     with open(full, "rb") as fh:
         data = fh.read()
-    return _respond(start_response, 200, data, ctype)
+    start_response("200 OK", [
+        ("Content-Type", ctype),
+        ("Content-Length", str(len(data))),
+        ("Cache-Control", "public, max-age=3600"),
+    ] + _SECURITY_HEADERS)
+    return [data]
 
 
 def _serve_print(start_response, rest):
@@ -60,11 +65,10 @@ def _serve_print(start_response, rest):
         return _respond(start_response, 200, html_page, "text/html; charset=utf-8")
     except Exception as e:
         return _respond(start_response, 500,
-                        f"<h3>خطأ في الطباعة: {e}</h3>", "text/html; charset=utf-8")
+                        f"<h3>Ø®Ø·Ø£ ÙÙŠ Ø§Ù„Ø·Ø¨Ø§Ø¹Ø©: {e}</h3>", "text/html; charset=utf-8")
 
 
 def application(environ, start_response):
-    db.close_connection()
     method = environ.get("REQUEST_METHOD", "GET").upper()
     path = environ.get("PATH_INFO", "/")
 
@@ -81,7 +85,7 @@ def application(environ, start_response):
         if path.startswith("/static/"):
             return _serve_file(start_response, path[len("/static/"):])
         if path == "/api/ping":
-            return _respond(start_response, 200, api.dumps({"status": "ok", "v": 2}))
+            return _respond(start_response, 200, api.dumps({"status": "ok", "v": 4}))
         if path.startswith("/print/"):
             return _serve_print(start_response, path[len("/print/"):])
         if path.startswith("/api/"):

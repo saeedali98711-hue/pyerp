@@ -90,13 +90,24 @@ def get_connection():
         raise RuntimeError("Database not initialized. Call init_db() first.")
     if _backend == "postgres":
         pg = _load_pg()
-        if isinstance(_pg_cfg, str):
-            dsn = _pg_cfg
+        dsn = _pg_cfg
+        if isinstance(dsn, str):
             if "connect_timeout" not in dsn:
                 dsn += ("&" if "?" in dsn else "?") + "connect_timeout=15"
-            conn = pg.connect(dsn)
-        else:
-            conn = pg.connect(**_pg_cfg)
+        last = None
+        conn = None
+        for attempt in range(2):
+            try:
+                conn = pg.connect(dsn) if isinstance(dsn, str) \
+                    else pg.connect(**dsn)
+                break
+            except Exception as e:
+                last = e
+                if attempt == 0:
+                    import time
+                    time.sleep(1)
+        if conn is None:
+            raise last
         from psycopg2.extras import RealDictCursor
         _local.conn = conn
         _local.dict_cursor = RealDictCursor
