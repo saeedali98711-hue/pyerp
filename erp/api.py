@@ -2,15 +2,20 @@
 
 Exposes generic CRUD + custom methods to the web client.
 """
+import base64
 import datetime
+import hashlib
+import hmac
 import json
+import os
 import secrets
 import time
 from .orm import registry
 
-# token -> {"user_id", "login", "exp"}
+# Stateless signed tokens: survive serverless cold starts and multiple instances.
 _SESSIONS = {}
 _SESSION_TTL = 12 * 3600
+_SECRET = None
 _PUBLIC_METHODS = {"login", "authenticate", "ping", "list_models", "list_modules"}
 _FIELDS_CACHE = {}
 _START_TIME = time.time()
@@ -45,23 +50,81 @@ def _get_model(model):
     return cls
 
 
+def _b64e(raw):
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64d(txt):
+    pad = "=" * (-len(txt) % 4)
+    return base64.urlsafe_b64decode(txt + pad)
+
+
+def _secret():
+    """Stable signing key across instances (env var or DB row)."""
+    global _SECRET
+    if _SECRET:
+        return _SECRET
+    env = os.environ.get("SECRET_KEY")
+    if env:
+        _SECRET = env.encode("utf-8")
+        return _SECRET
+    from . import db
+    try:
+        row = db.query_one("SELECT value FROM pyerp_config WHERE key = ?",
+                           ("secret",))
+        if row and row[0]:
+            _SECRET = str(row[0]).encode("utf-8")
+            return _SECRET
+    except Exception:
+        pass
+    key = secrets.token_hex(32)
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS pyerp_config "
+                   "(key VARCHAR PRIMARY KEY, value TEXT)")
+        db.execute("INSERT INTO pyerp_config (key, value) VALUES (?, ?)",
+                   ("secret", key))
+    except Exception:
+        pass
+    try:
+        row = db.query_one("SELECT value FROM pyerp_config WHERE key = ?",
+                           ("secret",))
+        if row and row[0]:
+            key = str(row[0])
+    except Exception:
+        pass
+    _SECRET = key.encode("utf-8")
+    return _SECRET
+
+
+def _sign(payload):
+    body = _b64e(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = hmac.new(_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
 def _new_session(user_rec):
-    tok = secrets.token_hex(24)
-    _SESSIONS[tok] = {"user_id": user_rec["id"],
-                      "login": user_rec.get("login"),
-                      "exp": time.time() + _SESSION_TTL}
-    return tok
+    exp = time.time() + _SESSION_TTL
+    return _sign({"uid": user_rec["id"],
+                  "login": user_rec.get("login"),
+                  "exp": exp})
 
 
 def _session_user(token):
-    s = _SESSIONS.get(token)
-    if not s:
+    if not token or "." not in token:
         return None
-    if s["exp"] < time.time():
-        _SESSIONS.pop(token, None)
+    body, _, sig = token.partition(".")
+    expected = hmac.new(_secret(), body.encode("ascii"),
+                        hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
         return None
-    s["exp"] = time.time() + _SESSION_TTL
-    return s
+    try:
+        data = json.loads(_b64d(body))
+    except Exception:
+        return None
+    if data.get("exp", 0) < time.time():
+        return None
+    return {"user_id": data.get("uid"), "login": data.get("login"),
+            "exp": data.get("exp")}
 
 
 def _audit(session, action, model, ids, data=None):

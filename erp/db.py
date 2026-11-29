@@ -91,7 +91,10 @@ def get_connection():
     if _backend == "postgres":
         pg = _load_pg()
         if isinstance(_pg_cfg, str):
-            conn = pg.connect(_pg_cfg)
+            dsn = _pg_cfg
+            if "connect_timeout" not in dsn:
+                dsn += ("&" if "?" in dsn else "?") + "connect_timeout=15"
+            conn = pg.connect(dsn)
         else:
             conn = pg.connect(**_pg_cfg)
         from psycopg2.extras import RealDictCursor

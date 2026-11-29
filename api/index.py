@@ -20,6 +20,24 @@ if DATABASE_URL.startswith("sqlite:///"):
 
 db.init_db(DATABASE_URL)
 loader.load_modules()
-loader.create_all_tables()
+
+# Create tables only once: a marker row makes cold starts fast and avoids
+# concurrent DDL races between serverless instances.
+_ready = False
+try:
+    _row = db.query_one("SELECT 1 FROM pyerp_meta WHERE key = ?", ("init",))
+    _ready = bool(_row)
+except Exception:
+    _ready = False
+
+if not _ready:
+    loader.create_all_tables()
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS pyerp_meta "
+                   "(key VARCHAR PRIMARY KEY, value TEXT)")
+        db.execute("INSERT INTO pyerp_meta (key, value) VALUES (?, ?)",
+                   ("init", "1"))
+    except Exception:
+        pass
 
 app = application
