@@ -813,8 +813,11 @@ def _report_render(report_name: str, ids: list, session):
         "user": user,
         "company": company,
     })
-    engine.load_template(report_name, template["arch"])
-    html = engine.render(report_name, values)
+    try:
+        engine.load_template(report_name, template["arch"])
+        html = engine.render(report_name, values)
+    except Exception:
+        html = ""
     
     # If PDF, convert to PDF
     if report.get("report_type") == "qweb-pdf":

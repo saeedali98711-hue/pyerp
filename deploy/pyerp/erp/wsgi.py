@@ -71,6 +71,7 @@ def _serve_print(start_response, rest):
 def _serve_pdf(start_response, query):
     from urllib.parse import parse_qs
     from . import pdf
+    from . import printing
     from .orm import registry
     q = parse_qs(query or "")
     model = (q.get("model") or [""])[0]
@@ -79,11 +80,17 @@ def _serve_pdf(start_response, query):
     except ValueError:
         oid = 0
     try:
-        rec = registry.get(model).read(oid, load=False)[0]
-        rows = [[k, str(v)] for k, v in rec.items() if v not in (None, "", False)]
-        data = pdf.build(model, [("السجل", rows)])
-    except Exception as e:
-        return _respond(start_response, 500, api.dumps({"error": str(e)}))
+        values = printing._prepare_context(model, oid)
+        values["doc_model"] = model
+        values["doc_ids"] = [oid]
+        data = pdf.build_report(values)
+    except Exception:
+        try:
+            rec = registry.get(model).read(oid, load=False)[0]
+            rows = [[k, str(v)] for k, v in rec.items() if v not in (None, "", False)]
+            data = pdf.build(model, [("السجل", rows)])
+        except Exception as e:
+            return _respond(start_response, 500, api.dumps({"error": str(e)}))
     return _respond(start_response, 200, data, "application/pdf")
 
 

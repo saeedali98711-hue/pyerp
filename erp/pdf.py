@@ -144,9 +144,39 @@ def build_report(values: dict, paperformat: dict = None) -> bytes:
     partner = values.get("partner") or {}
     user = values.get("user") or {}
     lines = values.get("lines") or []
+    if not lines and doc:
+        for _lf in ("order_line", "invoice_line_ids", "move_ids", "line_ids", "lines"):
+            _v = doc.get(_lf)
+            if isinstance(_v, list) and _v and isinstance(_v[0], dict):
+                lines = _v
+                break
+    if not partner and isinstance(doc.get("partner_id"), dict):
+        partner = doc["partner_id"]
+    if not user and isinstance(doc.get("user_id"), dict):
+        user = doc["user_id"]
     title = values.get("title") or "تقرير"
     subtitle = values.get("subtitle") or ""
     doc_model = values.get("doc_model") or ""
+
+    def _line_qty(line):
+        return line.get("product_uom_qty") or line.get("product_qty") or line.get("qty") or line.get("quantity") or 0
+
+    def _line_total(line):
+        v = line.get("price_subtotal")
+        if v:
+            return float(v)
+        if line.get("debit") or line.get("credit"):
+            return float(line.get("debit") or 0) or float(line.get("credit") or 0)
+        qty = float(_line_qty(line) or 0)
+        price = float(line.get("price_unit") or 0)
+        disc = float(line.get("discount") or 0)
+        return qty * price * (1 - disc / 100.0)
+
+    def _line_tax(line):
+        if line.get("tax_id_display"):
+            return str(line["tax_id_display"])
+        tp = line.get("tax_percent")
+        return f"{float(tp):,.1f}%" if tp else "-"
 
     company_name = company.get("name") or "شركتي"
     company_street = company.get("street") or ""
@@ -324,11 +354,11 @@ def build_report(values: dict, paperformat: dict = None) -> bytes:
                 ty -= header_h
             vals = [
                 str(idx),
-                line.get("product_id_display") or line.get("name") or "",
-                _money(line.get("product_uom_qty") or line.get("qty") or 0),
+                line.get("product_id_display") or line.get("product_name") or line.get("name") or "",
+                _money(_line_qty(line)),
                 _money(line.get("price_unit") or 0),
-                f"{float(line.get('tax_percent') or 0):,.1f}",
-                _money(line.get("price_subtotal") or 0),
+                _line_tax(line),
+                _money(_line_total(line)),
             ]
             ty -= row_h
             c.setStrokeColor(colors.HexColor("#bdc3c7"))
@@ -345,11 +375,11 @@ def build_report(values: dict, paperformat: dict = None) -> bytes:
     amount_untaxed = doc.get("amount_untaxed")
     amount_tax = doc.get("amount_tax")
     amount_total = doc.get("amount_total")
-    if amount_untaxed is None:
-        amount_untaxed = sum(float(l.get("price_subtotal") or 0) for l in lines)
-    if amount_total is None:
-        amount_total = sum(float(l.get("price_subtotal") or 0) for l in lines)
-    if amount_tax is None:
+    if not amount_total:
+        amount_total = sum(_line_total(l) for l in lines if isinstance(l, dict))
+    if not amount_untaxed:
+        amount_untaxed = amount_total - (amount_tax or 0)
+    if not amount_tax:
         amount_tax = amount_total - amount_untaxed
 
     total_rows = [

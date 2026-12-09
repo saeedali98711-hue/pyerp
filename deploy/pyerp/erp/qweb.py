@@ -265,69 +265,26 @@ def render_report(template_key: str, model: str, ids: List[int], env: Dict) -> s
 
 
 def build_pdf_from_html(html_content: str, paperformat: dict = None, values: dict = None) -> bytes:
-    """Convert HTML to PDF using weasyprint (full CSS support) with fallback to reportlab."""
-    # Try weasyprint first for proper HTML/CSS rendering
-    try:
-        from weasyprint import HTML, CSS
-        from weasyprint.text.fonts import FontConfiguration
-        
-        page_size = "A4"
-        margin_top = "20mm"
-        margin_bottom = "20mm"
-        margin_left = "15mm"
-        margin_right = "15mm"
-        orientation = "portrait"
-        
-        if paperformat:
-            page_size = paperformat.get("format", "A4")
-            orientation = paperformat.get("orientation", "Portrait").lower()
-            margin_top = f"{paperformat.get('margin_top', 20)}mm"
-            margin_bottom = f"{paperformat.get('margin_bottom', 20)}mm"
-            margin_left = f"{paperformat.get('margin_left', 15)}mm"
-            margin_right = f"{paperformat.get('margin_right', 15)}mm"
-        
-        page_css = f"""
-            @page {{
-                size: {page_size} {orientation};
-                margin-top: {margin_top};
-                margin-bottom: {margin_bottom};
-                margin-left: {margin_left};
-                margin-right: {margin_right};
-            }}
-            @font-face {{
-                font-family: 'Amiri';
-                src: url('file:///C:/Windows/Fonts/tahoma.ttf');
-            }}
-            body {{
-                font-family: 'Amiri', 'Tahoma', 'Arial', sans-serif;
-                direction: rtl;
-            }}
-        """
-        
-        font_config = FontConfiguration()
-        html_doc = HTML(string=html_content, base_url=".")
-        css_doc = CSS(string=page_css, font_config=font_config)
-        
-        return html_doc.write_pdf(stylesheets=[css_doc], font_config=font_config)
-        
-    except Exception as e:
-        import logging
-        logging.warning(f"Weasyprint failed, falling back to reportlab: {e}")
-        from . import pdf
-        
-        # If structured values are available, build a proper Odoo-style reportlab PDF
-        if values:
-            return pdf.build_report(values, paperformat)
-        
-        import re
-        text = re.sub(r'<script.*?</script>', '', html_content, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r'<style.*?</style>', '', text, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
-        text = re.sub(r'<p[^>]*>', '\n', text, flags=re.IGNORECASE)
-        text = re.sub(r'</p>', '\n', text, flags=re.IGNORECASE)
-        text = re.sub(r'<div[^>]*>', '\n', text, flags=re.IGNORECASE)
-        text = re.sub(r'</div>', '\n', text, flags=re.IGNORECASE)
-        text = re.sub(r'<[^>]+>', '', text)
-        text = html.unescape(text)
-        
-        return pdf.build("Report", [("", [[text]])])
+    """Convert report content to PDF using reportlab (official engine).
+
+    weasyprint was retired: it needs native GTK libraries that are
+    unreliable on Windows. When structured values are available, build
+    the Odoo-style reportlab report; otherwise extract text from HTML.
+    """
+    from . import pdf
+
+    if values:
+        return pdf.build_report(values, paperformat)
+
+    import re
+    text = re.sub(r'<script.*?</script>', '', html_content or "", flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<style.*?</style>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<p[^>]*>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</p>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<div[^>]*>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</div>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'<[^>]+>', '', text)
+    text = html.unescape(text)
+
+    return pdf.build("Report", [("", [[text]])])

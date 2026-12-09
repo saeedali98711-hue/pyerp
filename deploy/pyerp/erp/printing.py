@@ -1,9 +1,15 @@
-"""Print/report engine: renders Odoo-like printable HTML documents using QWeb templates.
-Same templates used for PDF (weasyprint) and HTML print (browser).
+"""Print/report engine: renders Odoo-like printable HTML documents.
+
+Official renderer is _fallback_render (reportlab for PDF via erp.pdf).
+DB QWeb templates are kept for future engine upgrade but bypassed:
+the mini QWeb engine does not support t-else/t-elif or <t> inside
+attribute values, which the stored templates use.
 """
 import html
 from erp.orm import registry
 from erp import qweb
+
+USE_DB_TEMPLATES = False
 
 
 def _default_company():
@@ -21,13 +27,13 @@ def _resolve_lines(model: str, doc: dict) -> dict:
     line_field = None
     line_model = None
     if model == "sale.order":
-        line_field = "order_line"
+        line_field = "line_ids"
         line_model = "sale.order.line"
     elif model == "purchase.order":
-        line_field = "order_line"
+        line_field = "line_ids"
         line_model = "purchase.order.line"
     elif model == "account.move":
-        line_field = "invoice_line_ids"
+        line_field = "line_ids"
         line_model = "account.move.line"
     elif model == "stock.picking":
         line_field = "move_ids"
@@ -108,6 +114,8 @@ def _prepare_context(model: str, oid: int) -> dict:
 
 def _render_template(model: str, oid: int) -> str:
     """Render using QWeb template for the model."""
+    if not USE_DB_TEMPLATES:
+        return _fallback_render(model, oid)
     # Map model to report template key
     template_map = {
         "sale.order": "sale.report_saleorder",
@@ -237,9 +245,9 @@ def _fallback_render(model: str, oid: int) -> str:
 
     # Lines
     line_field = None
-    if model == "sale.order": line_field = "order_line"
-    elif model == "purchase.order": line_field = "order_line"
-    elif model == "account.move": line_field = "invoice_line_ids"
+    if model == "sale.order": line_field = "line_ids"
+    elif model == "purchase.order": line_field = "line_ids"
+    elif model == "account.move": line_field = "line_ids"
     elif model == "stock.picking": line_field = "move_ids"
     elif model == "stock.inventory": line_field = "line_ids"
     elif model == "pos.order": line_field = "lines"
@@ -249,14 +257,25 @@ def _fallback_render(model: str, oid: int) -> str:
         lines = []
 
     # Totals
+    def _line_total(l):
+        v = l.get("price_subtotal")
+        if v:
+            return float(v)
+        if l.get("debit") or l.get("credit"):
+            return float(l.get("debit") or 0) or float(l.get("credit") or 0)
+        qty = float(l.get("product_uom_qty") or l.get("product_qty") or l.get("qty") or l.get("quantity") or 0)
+        price = float(l.get("price_unit") or 0)
+        disc = float(l.get("discount") or 0)
+        return qty * price * (1 - disc / 100.0)
+
     amount_untaxed = doc.get("amount_untaxed")
     amount_tax = doc.get("amount_tax")
     amount_total = doc.get("amount_total")
-    if amount_untaxed is None:
-        amount_untaxed = sum(float(l.get("price_subtotal") or 0) for l in lines)
-    if amount_total is None:
-        amount_total = sum(float(l.get("price_subtotal") or 0) for l in lines)
-    if amount_tax is None:
+    if not amount_total:
+        amount_total = sum(_line_total(l) for l in lines if isinstance(l, dict))
+    if not amount_untaxed:
+        amount_untaxed = amount_total - (amount_tax or 0)
+    if not amount_tax:
         amount_tax = amount_total - amount_untaxed
 
     title_map = {
@@ -299,6 +318,22 @@ def _fallback_render(model: str, oid: int) -> str:
                 l["product_name"] = pr.get("name") or ""
             except Exception:
                 l["product_name"] = ""
+        l["_qty"] = l.get("product_uom_qty") or l.get("product_qty") or l.get("qty") or l.get("quantity") or 0
+        l["_subtotal"] = _line_total(l)
+        if model == "account.move" and (l.get("debit") or l.get("credit")):
+            l["_qty_text"] = "-"
+            l["_price_text"] = "-"
+            if not l.get("product_id_display") and not l.get("product_name"):
+                l["product_name"] = l.get("name") or l.get("account_id_display") or ""
+        else:
+            l["_qty_text"] = money(l["_qty"])
+            l["_price_text"] = money(l.get("price_unit") or 0)
+        if l.get("tax_id_display"):
+            l["_tax_text"] = l["tax_id_display"]
+        elif l.get("tax_percent"):
+            l["_tax_text"] = f"{float(l['tax_percent']):,.1f}%"
+        else:
+            l["_tax_text"] = "-"
 
     body = f"""<div style="max-width:800px;margin:0 auto;padding:24px;font-family:'Amiri','Tahoma','DejaVu Sans',Arial,sans-serif;direction:rtl;color:#333;">
 
@@ -365,10 +400,10 @@ def _fallback_render(model: str, oid: int) -> str:
             <tr style="border-bottom:1px solid #e8e8e8;">
                 <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{i}</td>
                 <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{esc(l.get("product_id_display") or l.get("product_name") or l.get("name") or "")}</td>
-                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{money(l.get("product_uom_qty") or l.get("qty") or l.get("quantity") or 0)}</td>
-                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{money(l.get("price_unit") or 0)}</td>
-                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{f"{float(l.get('tax_percent') or 0):,.1f}%"}</td>
-                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{money(l.get("price_subtotal") or 0)}</td>
+                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{esc(l.get("_qty_text") or money(l.get("_qty") or 0))}</td>
+                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{esc(l.get("_price_text") or money(l.get("price_unit") or 0))}</td>
+                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{esc(l.get("_tax_text") or "-")}</td>
+                <td style="border:1px solid #e8e8e8;padding:7px 6px;text-align:right;font-size:8.5px">{money(l.get("_subtotal") or 0)}</td>
             </tr>
         ''' for i, l in enumerate(lines, 1) if isinstance(l, dict))}
         </tbody>

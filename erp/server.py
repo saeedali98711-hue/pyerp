@@ -70,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, api.dumps({"error": "not found"}))
 
     def _serve_pdf(self, rest):
-        """Generate PDF report using QWeb template + weasyprint/reportlab.
+        """Generate PDF report using the official reportlab engine (printing.render HTML).
         Query params: model, id (single), ids (comma-separated multi), report_name (optional).
         """
         from urllib.parse import urlparse, parse_qs
@@ -152,30 +152,14 @@ class Handler(BaseHTTPRequestHandler):
                     return d
                 return d.strftime("%Y-%m-%d")
             values.update({"format_amount": format_amount, "format_date": format_date})
-            # render HTML via QWeb template
-            html_content = ""
-            if report and QWebM and report.get("report_name"):
-                t_ids = QWebM.search([["key", "=", report["report_name"]]])
-                if t_ids:
-                    template = QWebM.read(t_ids[0], load=False)[0]
-                    engine = qweb.QWebEngine({
-                        "ir.qweb": QWebM,
-                        "ir.actions.report": Report,
-                        model: ModelClass,
-                        "res.users": registry.get("res.users"),
-                        "res.company": registry.get("res.company"),
-                    })
-                    engine.load_template(report["report_name"], template["arch"])
-                    html_content = engine.render(report["report_name"], values)
-            if not html_content:
-                # fallback: use the printing engine which always returns data (never blank)
-                try:
-                    html_content = printing.render(model, ids[0])
-                except Exception:
-                    rows_html = ""
-                    for r in records:
-                        rows_html += "<tr>" + "".join(f"<td>{k}</td><td>{v}</td>" for k, v in r.items() if v not in (None, "", False)) + "</tr>"
-                    html_content = f"""<table border='1' cellpadding='4'><thead><tr><th>الحقل</th><th>القيمة</th></tr></thead><tbody>{rows_html}</tbody></table>"""
+            # Official HTML renderer (DB QWeb templates bypassed, see printing.USE_DB_TEMPLATES)
+            try:
+                html_content = printing.render(model, ids[0])
+            except Exception:
+                rows_html = ""
+                for r in records:
+                    rows_html += "<tr>" + "".join(f"<td>{k}</td><td>{v}</td>" for k, v in r.items() if v not in (None, "", False)) + "</tr>"
+                html_content = f"""<table border='1' cellpadding='4'><thead><tr><th>الحقل</th><th>القيمة</th></tr></thead><tbody>{rows_html}</tbody></table>"""
             # paperformat
             pf = {}
             if report and Paper and report.get("paperformat_id"):
@@ -191,9 +175,11 @@ class Handler(BaseHTTPRequestHandler):
                 }
             pdf_bytes = qweb.build_pdf_from_html(html_content, pf, values)
             filename = f"{model.replace('.', '_')}_{ids[0]}.pdf"
+            preview = (qs.get("preview") or [""])[0] in ("1", "true")
+            disposition = "inline" if preview else "attachment"
             self.send_response(200)
             self.send_header("Content-Type", "application/pdf")
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Disposition", f'{disposition}; filename="{filename}"')
             self.send_header("Content-Length", str(len(pdf_bytes)))
             self.end_headers()
             self.wfile.write(pdf_bytes)
