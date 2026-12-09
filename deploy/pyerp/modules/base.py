@@ -458,7 +458,7 @@ def setup():
                 "name": "تقرير أمر البيع",
                 "key": "sale.report_saleorder",
                 "model": "sale.order",
-                "arch": BASE_STYLE + """<div class="report">
+                "arch": "<templates>" + BASE_STYLE + """<div class="report">
     <!-- Header -->
     <div class="doc-header">
         <div class="company-info">
@@ -511,7 +511,7 @@ def setup():
             <div class="meta-row" style="flex-direction: row-reverse;">
                 <span class="meta-label">الحالة</span>
                 <span class="meta-value">
-                    <span class="state-badge state-<t t-esc="$doc.state"/>"><t t-esc="$doc.state"/></span>
+                    <span class="state-badge state"><t t-esc="$doc.state"/></span>
                 </span>
             </div>
             <div class="meta-row" style="flex-direction: row-reverse;">
@@ -590,7 +590,7 @@ def setup():
             <div>المستخدم: <t t-esc="$user.name"/></div>
         </div>
     </div>
-</div>"""
+</div>""" + "</templates>"
             })
             ReportAction.create({
                 "name": "أمر البيع", "model": "sale.order", "report_name": "sale.report_saleorder",
@@ -602,7 +602,7 @@ def setup():
         if not QWeb.search([["key", "=", "account.report_invoice"]], limit=1):
             QWeb.create({
                 "name": "تقرير الفاتورة", "key": "account.report_invoice", "model": "account.move",
-                "arch": BASE_STYLE + """<div class="report">
+                "arch": "<templates>" + BASE_STYLE + """<div class="report">
     <div class="doc-header">
         <div class="company-info">
             <h1 class="company-name"><t t-esc="$company.name or 'شركتي'"/></h1>
@@ -614,22 +614,22 @@ def setup():
                 ت: <t t-esc="$company.phone or ''"/> | إ: <t t-esc="$company.email or ''"/>
             </div>
         </div>
-        <div class="doc-title-box" style="background: <t t-if="$doc.move_type == 'out_invoice'">#27ae60<t t-else="">#e74c3c</t>;">
-            <div class="doc-title"><t t-if="$doc.move_type == 'out_invoice'">فاتورة مبيعات<t t-else="">فاتورة مشتريات</t></div>
-            <div class="doc-subtitle"><t t-if="$doc.move_type == 'out_invoice'">Customer Invoice<t t-else="">Vendor Bill</t></div>
+        <div class="doc-title-box" style="background:#2c3e50;">
+            <div class="doc-title"><t t-if="$doc.move_type == 'out_invoice'">فاتورة مبيعات</t><t t-else="">فاتورة مشتريات</t></div>
+            <div class="doc-subtitle"><t t-if="$doc.move_type == 'out_invoice'">Customer Invoice</t><t t-else="">Vendor Bill</t></div>
             <div class="doc-number"><t t-esc="$doc.name"/></div>
         </div>
     </div>
 
     <div class="partners-row">
         <div class="partner-box">
-            <div class="partner-box-title"><t t-if="$doc.move_type == 'out_invoice'">من: المورد<t t-else="">من: العميل</t></div>
+            <div class="partner-box-title"><t t-if="$doc.move_type == 'out_invoice'">من: المورد</t><t t-else="">من: العميل</t></div>
             <div class="partner-name"><t t-esc="$company.name or 'شركتي'"/></div>
             <div class="partner-detail"><span class="partner-label">العنوان:</span> <t t-esc="$company.street or ''"/>, <t t-esc="$company.city or ''"/></div>
             <div class="partner-detail"><span class="partner-label">الضريبية:</span> <t t-esc="$company.vat or ''"/></div>
         </div>
         <div class="partner-box">
-            <div class="partner-box-title"><t t-if="$doc.move_type == 'out_invoice'">إلى: العميل<t t-else="">إلى: المورد</t></div>
+            <div class="partner-box-title"><t t-if="$doc.move_type == 'out_invoice'">إلى: العميل</t><t t-else="">إلى: المورد</t></div>
             <div class="partner-name"><t t-esc="$doc.partner_id_display or ''"/></div>
             <t t-set="partner" t-value="$doc.partner_id"/>
             <t t-if="partner">
@@ -651,7 +651,7 @@ def setup():
         <div class="meta-group" style="text-align: left;">
             <div class="meta-row" style="flex-direction: row-reverse;">
                 <span class="meta-label">الحالة</span>
-                <span class="meta-value"><span class="state-badge state-<t t-esc="$doc.state"/>"><t t-esc="$doc.state"/></span></span>
+                <span class="meta-value"><span class="state-badge state"><t t-esc="$doc.state"/></span></span>
             </div>
             <div class="meta-row" style="flex-direction: row-reverse;">
                 <span class="meta-label">العملة</span><span class="meta-value"><t t-esc="$doc.currency_id_display or ''"/></span>
@@ -722,7 +722,7 @@ def setup():
         <div class="footer-center"><div>صفحة <span class="page-info">1</span> من <span class="page-info">1</span></div><div>تم الطباعة في: <t t-esc="time.datetime.now().strftime('%Y-%m-%d %H:%M')"/></div></div>
         <div class="footer-right"><div>المستخدم: <t t-esc="$user.name"/></div></div>
     </div>
-</div>"""
+</div>""" + "</templates>"
             })
             ReportAction.create({
                 "name": "الفاتورة", "model": "account.move", "report_name": "account.report_invoice",
@@ -734,7 +734,7 @@ def setup():
         if not QWeb.search([["key", "=", "purchase.report_purchaseorder"]], limit=1):
             QWeb.create({
                 "name": "تقرير أمر الشراء", "key": "purchase.report_purchaseorder", "model": "purchase.order",
-                "arch": BASE_STYLE + """<div class="report">
+                "arch": "<templates>" + BASE_STYLE + """<div class="report">
     <div class="doc-header">
         <div class="company-info">
             <h1 class="company-name"><t t-esc="$company.name or 'شركتي'"/></h1>
@@ -783,7 +783,7 @@ def setup():
         <div class="meta-group" style="text-align: left;">
             <div class="meta-row" style="flex-direction: row-reverse;">
                 <span class="meta-label">الحالة</span>
-                <span class="meta-value"><span class="state-badge state-<t t-esc="$doc.state"/>"><t t-esc="$doc.state"/></span></span>
+                <span class="meta-value"><span class="state-badge state"><t t-esc="$doc.state"/></span></span>
             </div>
             <div class="meta-row" style="flex-direction: row-reverse;">
                 <span class="meta-label">العملة</span><span class="meta-value"><t t-esc="$doc.currency_id_display or ''"/></span>
@@ -850,7 +850,7 @@ def setup():
         <div class="footer-center"><div>صفحة <span class="page-info">1</span> من <span class="page-info">1</span></div><div>تم الطباعة في: <t t-esc="time.datetime.now().strftime('%Y-%m-%d %H:%M')"/></div></div>
         <div class="footer-right"><div>المستخدم: <t t-esc="$user.name"/></div></div>
     </div>
-</div>"""
+</div>""" + "</templates>"
             })
             ReportAction.create({
                 "name": "أمر الشراء", "model": "purchase.order", "report_name": "purchase.report_purchaseorder",
@@ -862,7 +862,7 @@ def setup():
         if not QWeb.search([["key", "=", "stock.report_picking"]], limit=1):
             QWeb.create({
                 "name": "تقرير إذن نقل", "key": "stock.report_picking", "model": "stock.picking",
-                "arch": BASE_STYLE + """<div class="report">
+                "arch": "<templates>" + BASE_STYLE + """<div class="report">
     <div class="doc-header">
         <div class="company-info">
             <h1 class="company-name"><t t-esc="$company.name or 'شركتي'"/></h1>
@@ -874,16 +874,16 @@ def setup():
                 ت: <t t-esc="$company.phone or ''"/> | إ: <t t-esc="$company.email or ''"/>
             </div>
         </div>
-        <div class="doc-title-box" style="background: <t t-if="$doc.picking_type == 'incoming'">#27ae60<t t-elif="$doc.picking_type == 'outgoing'">#e67e22<t t-elif="$doc.picking_type == 'internal'">#3498db<t t-else="">#9b59b6</t>;">
-            <div class="doc-title"><t t-if="$doc.picking_type == 'incoming'">إذن استلام<t t-elif="$doc.picking_type == 'outgoing'">إذن شحن<t t-elif="$doc.picking_type == 'internal'">إذن نقل داخلي<t t-elif="$doc.picking_type == 'production'">إذن صرف للإنتاج<t t-else="">إذن نقل</t></div>
-            <div class="doc-subtitle"><t t-if="$doc.picking_type == 'incoming'">Receipt<t t-elif="$doc.picking_type == 'outgoing'">Delivery<t t-elif="$doc.picking_type == 'internal'">Internal Transfer<t t-elif="$doc.picking_type == 'production'">Manufacturing Issue<t t-else="">Transfer</t></div>
+        <div class="doc-title-box" style="background:#2c3e50;">
+            <div class="doc-title"><t t-if="$doc.picking_type == 'incoming'">إذن استلام</t><t t-elif="$doc.picking_type == 'outgoing'">إذن شحن</t><t t-elif="$doc.picking_type == 'internal'">إذن نقل داخلي</t><t t-elif="$doc.picking_type == 'production'">إذن صرف للإنتاج</t><t t-else="">إذن نقل</t></div>
+            <div class="doc-subtitle"><t t-if="$doc.picking_type == 'incoming'">Receipt</t><t t-elif="$doc.picking_type == 'outgoing'">Delivery</t><t t-elif="$doc.picking_type == 'internal'">Internal Transfer</t><t t-elif="$doc.picking_type == 'production'">Manufacturing Issue</t><t t-else="">Transfer</t></div>
             <div class="doc-number"><t t-esc="$doc.name"/></div>
         </div>
     </div>
 
     <div class="partners-row">
         <div class="partner-box">
-            <div class="partner-box-title"><t t-if="$doc.picking_type == 'incoming'">المورد<t t-elif="$doc.picking_type == 'outgoing'">العميل<t t-else="">جهة الاتصال</t></div>
+            <div class="partner-box-title"><t t-if="$doc.picking_type == 'incoming'">المورد</t><t t-elif="$doc.picking_type == 'outgoing'">العميل</t><t t-else="">جهة الاتصال</t></div>
             <div class="partner-name"><t t-esc="$doc.partner_id_display or '-'"/></div>
             <t t-set="partner" t-value="$doc.partner_id"/>
             <t t-if="partner">
@@ -908,7 +908,7 @@ def setup():
     <div class="doc-meta">
         <div class="meta-group">
             <div class="meta-row"><span class="meta-label">النوع</span><span class="meta-value"><t t-esc="$doc.picking_type"/></span></div>
-            <div class="meta-row"><span class="meta-label">الحالة</span><span class="meta-value"><span class="state-badge state-<t t-esc="$doc.state"/>"><t t-esc="$doc.state"/></span></span></div>
+            <div class="meta-row"><span class="meta-label">الحالة</span><span class="meta-value"><span class="state-badge state"><t t-esc="$doc.state"/></span></span></div>
             <div class="meta-row"><span class="meta-label">المسؤول</span><span class="meta-value"><t t-esc="$doc.user_id_display or ''"/></span></div>
         </div>
         <div class="meta-group" style="text-align: left;">
@@ -961,7 +961,7 @@ def setup():
         <div class="footer-center"><div>صفحة <span class="page-info">1</span> من <span class="page-info">1</span></div><div>تم الطباعة في: <t t-esc="time.datetime.now().strftime('%Y-%m-%d %H:%M')"/></div></div>
         <div class="footer-right"><div>المستخدم: <t t-esc="$user.name"/></div></div>
     </div>
-</div>"""
+</div>""" + "</templates>"
             })
             ReportAction.create({
                 "name": "إذن نقل", "model": "stock.picking", "report_name": "stock.report_picking",
@@ -973,7 +973,7 @@ def setup():
         if not QWeb.search([["key", "=", "stock.report_inventory"]], limit=1):
             QWeb.create({
                 "name": "تقرير جرد", "key": "stock.report_inventory", "model": "stock.inventory",
-                "arch": BASE_STYLE + """<div class="report">
+                "arch": "<templates>" + BASE_STYLE + """<div class="report">
     <div class="doc-header">
         <div class="company-info">
             <h1 class="company-name"><t t-esc="$company.name or 'شركتي'"/></h1>
@@ -1004,7 +1004,7 @@ def setup():
             <div class="partner-box-title">المسؤول</div>
             <div class="partner-name"><t t-esc="$doc.user_id_display or ''"/></div>
             <div class="partner-detail"><span class="partner-label">التاريخ:</span> <t t-esc="$doc.date or ''"/></div>
-            <div class="partner-detail"><span class="partner-label">الحالة:</span> <span class="state-badge state-<t t-esc="$doc.state"/>"><t t-esc="$doc.state"/></span></div>
+            <div class="partner-detail"><span class="partner-label">الحالة:</span> <span class="state-badge state"><t t-esc="$doc.state"/></span></div>
         </div>
     </div>
 
@@ -1036,7 +1036,7 @@ def setup():
         <div class="footer-center"><div>صفحة <span class="page-info">1</span> من <span class="page-info">1</span></div><div>تم الطباعة في: <t t-esc="time.datetime.now().strftime('%Y-%m-%d %H:%M')"/></div></div>
         <div class="footer-right"><div>المستخدم: <t t-esc="$user.name"/></div></div>
     </div>
-</div>"""
+</div>""" + "</templates>"
             })
             ReportAction.create({
                 "name": "محضر جرد", "model": "stock.inventory", "report_name": "stock.report_inventory",
@@ -1048,7 +1048,7 @@ def setup():
         if not QWeb.search([["key", "=", "pos.report_receipt"]], limit=1):
             QWeb.create({
                 "name": "إيصال نقطة بيع", "key": "pos.report_receipt", "model": "pos.order",
-                "arch": BASE_STYLE + """<div class="report">
+                "arch": "<templates>" + BASE_STYLE + """<div class="report">
     <div class="doc-header">
         <div class="company-info">
             <h1 class="company-name"><t t-esc="$company.name or 'شركتي'"/></h1>
@@ -1076,7 +1076,7 @@ def setup():
             <div class="partner-box-title">الكاشير</div>
             <div class="partner-name"><t t-esc="$doc.user_id_display or ''"/></div>
             <div class="partner-detail"><span class="partner-label">التاريخ:</span> <t t-esc="$doc.date_order or ''"/></div>
-            <div class="partner-detail"><span class="partner-label">الحالة:</span> <span class="state-badge state-<t t-esc="$doc.state"/>"><t t-esc="$doc.state"/></span></div>
+            <div class="partner-detail"><span class="partner-label">الحالة:</span> <span class="state-badge state"><t t-esc="$doc.state"/></span></div>
         </div>
     </div>
 
@@ -1120,7 +1120,7 @@ def setup():
         <div class="footer-center"><div>صفحة <span class="page-info">1</span> من <span class="page-info">1</span></div><div>تم الطباعة في: <t t-esc="time.datetime.now().strftime('%Y-%m-%d %H:%M')"/></div></div>
         <div class="footer-right"><div>المستخدم: <t t-esc="$user.name"/></div></div>
     </div>
-</div>"""
+</div>""" + "</templates>"
             })
             ReportAction.create({
                 "name": "إيصال نقطة بيع", "model": "pos.order", "report_name": "pos.report_receipt",
