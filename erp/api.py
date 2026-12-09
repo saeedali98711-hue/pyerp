@@ -1,0 +1,1129 @@
+"""JSON-RPC style API dispatch (Odoo-like call_kw).
+
+Exposes generic CRUD + custom methods to the web client.
+"""
+import datetime
+import json
+import secrets
+import time
+from .orm import registry
+
+# token -> {"user_id", "login", "exp"}
+_SESSIONS = {}
+_SESSION_TTL = 12 * 3600
+_PUBLIC_METHODS = {"login", "authenticate", "ping", "list_models", "list_modules"}
+_FIELDS_CACHE = {}
+_START_TIME = time.time()
+
+# brute-force protection: login -> [fail_count, first_fail_ts, locked_until]
+_LOGIN_FAILS = {}
+_MAX_FAILS = 5
+_LOCK_SECONDS = 300
+
+
+class ApiError(Exception):
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.message = message
+        self.code = code
+
+
+def _json_default(o):
+    if isinstance(o, (datetime.date, datetime.datetime)):
+        return o.isoformat()
+    raise TypeError(f"Not serializable: {type(o)}")
+
+
+def dumps(obj):
+    return json.dumps(obj, default=_json_default)
+
+
+def _get_model(model):
+    cls = registry.get(model)
+    if cls is None:
+        raise ApiError(f"Unknown model: {model}", 404)
+    return cls
+
+
+def _new_session(user_rec):
+    tok = secrets.token_hex(24)
+    _SESSIONS[tok] = {"user_id": user_rec["id"],
+                      "login": user_rec.get("login"),
+                      "exp": time.time() + _SESSION_TTL}
+    return tok
+
+
+def _session_user(token):
+    s = _SESSIONS.get(token)
+    if not s:
+        return None
+    if s["exp"] < time.time():
+        _SESSIONS.pop(token, None)
+        return None
+    s["exp"] = time.time() + _SESSION_TTL
+    return s
+
+
+
+
+def _model_rights(session):
+    """Return {model: [read, write, create, unlink]} for the session's groups."""
+    if not session:
+        return {}
+    rec = _session_user_rec(session)
+    if not rec:
+        return {}
+    Group = registry.get("res.groups")
+    if Group is None:
+        return {}
+    rights = {}
+    for gid in rec.get("groups") or []:
+        g = Group.read([gid], load=False)[0]
+        raw = (g.get("model_access") or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        for model, val in data.items():
+            if isinstance(val, dict):
+                cur = rights.setdefault(model, [False, False, False, False])
+                for i, key in enumerate(("read", "write", "create", "unlink")):
+                    cur[i] = cur[i] or bool(val.get(key))
+            elif isinstance(val, (list, tuple)):
+                cur = rights.setdefault(model, [False, False, False, False])
+                for i in range(min(4, len(val))):
+                    cur[i] = cur[i] or bool(val[i])
+    return rights
+
+
+_METHOD_INDEX = {"read": 0, "write": 1, "create": 2, "unlink": 3}
+
+
+def _can(session, model, method):
+    if _is_admin(session):
+        return True
+    rights = _model_rights(session)
+    if model not in rights:
+        return True
+    idx = _METHOD_INDEX.get(method)
+    if idx is None:
+        return True
+    return rights[model][idx]
+
+
+def _audit(session, action, model, ids, data=None):
+    try:
+        A = registry.get("audit.log")
+        if A is None or not session:
+            return
+        if isinstance(ids, (list, tuple)):
+            ids_s = ",".join(str(i) for i in ids)
+        else:
+            ids_s = str(ids)
+        A.create({
+            "user_id": session["user_id"],
+            "action": action,
+            "model": model,
+            "res_id": ids_s,
+            "data": (json.dumps(data, default=str)[:2000] if data else ""),
+            "date": datetime.datetime.now().isoformat(timespec="seconds"),
+        })
+    except Exception:
+        pass
+
+
+_COMPANY_EXEMPT = {"res.company", "res.users", "res.groups", "res.branch",
+                   "res.currency", "res.country", "audit.log", "ir.model",
+                   "ir.attachment", "res.partner", "res.partner.category",
+                   "product.product", "product.template", "product.category",
+                   "product.uom"}
+
+
+def _session_user_rec(session):
+    User = registry.get("res.users")
+    if User is None or not session:
+        return None
+    return User.read([session["user_id"]], load=False)[0]
+
+
+def _is_admin(session):
+    if not session:
+        return True
+    Group = registry.get("res.groups")
+    rec = _session_user_rec(session)
+    if not rec or Group is None:
+        return True
+    for gid in rec.get("groups") or []:
+        g = Group.read([gid], load=False)[0]
+        if (g.get("menu_access") or "").strip() == "all":
+            return True
+    return False
+
+
+def _session_company(session):
+    rec = _session_user_rec(session)
+    return rec.get("company_id") if rec else None
+
+
+def _scope_domain(model, domain, session):
+    cls = registry.get(model)
+    if cls is None or "company_id" not in cls._fields:
+        return list(domain or [])
+    if model in _COMPANY_EXEMPT or _is_admin(session):
+        return list(domain or [])
+    comp = _session_company(session)
+    if not comp:
+        return list(domain or [])
+    return list(domain or []) + [("company_id", "=", comp)]
+
+
+
+
+def _field_rights(session):
+    if not session:
+        return {}
+    rec = _session_user_rec(session)
+    Group = registry.get("res.groups")
+    if not rec or Group is None:
+        return {}
+    out = {}
+    for gid in rec.get("groups") or []:
+        g = Group.read([gid], load=False)[0]
+        raw = (g.get("field_access") or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        for model, fields in (data or {}).items():
+            out.setdefault(model, {}).update(fields or {})
+    return out
+
+
+def _hide_fields(session, model, recs):
+    rights = _field_rights(session).get(model)
+    if not rights:
+        return recs
+    for r in recs:
+        for fname, mode in rights.items():
+            if mode in ("hide", "readonly") and fname in r:
+                r.pop(fname, None)
+    return recs
+
+
+def _deny_fields(session, model, vals):
+    rights = _field_rights(session).get(model)
+    if not rights:
+        return vals
+    return {k: v for k, v in vals.items()
+            if rights.get(k) not in ("hide", "readonly")}
+
+
+def _rule_domains(session, model):
+    Rule = registry.get("record.rule")
+    if Rule is None or _is_admin(session):
+        return []
+    rec = _session_user_rec(session)
+    gids = [str(g) for g in (rec.get("groups") or [])] if rec else []
+    out = []
+    for rid in Rule.search([]):
+        r = Rule.read(rid, load=False)[0]
+        if r["model"] != model:
+            continue
+        if not r["global_rule"]:
+            allowed = [str(x) for x in (r["groups"] or [])]
+            if not any(g in allowed for g in gids):
+                continue
+        try:
+            dom = json.loads(r["domain"] or "[]")
+        except Exception:
+            dom = []
+        out.append(dom)
+    return out
+
+
+def _allowed_ids(model, base_domain, session):
+    cls = registry.get(model)
+    domains = _rule_domains(session, model)
+    if not domains:
+        return None
+    allowed = set()
+    for dom in domains:
+        try:
+            allowed.update(cls.search(list(base_domain) + list(dom)))
+        except Exception:
+            pass
+    return allowed
+
+
+def call_kw(model, method, args, kwargs, session=None):
+    """Dispatch a call to a model method (generic or custom)."""
+    cls = _get_model(model)
+    kwargs = kwargs or {}
+    if not _can(session, model, method):
+        raise ApiError(f"لا تملك صلاحية {method} على {model}", 403)
+
+    if method == "create":
+        vals = _deny_fields(session, model, dict(args[0]))
+        if "company_id" in cls._fields and "company_id" not in vals \
+                and not _is_admin(session):
+            comp = _session_company(session)
+            if comp:
+                vals["company_id"] = comp
+        new_id = cls.create(vals)
+        _FIELDS_CACHE.pop(model, None)
+        _audit(session, "create", model, new_id, vals)
+        return new_id
+    if method == "read":
+        ids = args[0]
+        if not _is_admin(session) and "company_id" in cls._fields:
+            allowed = set(cls.search(_scope_domain(model, [], session)))
+            ids = [i for i in ids if i in allowed]
+        fields = kwargs.get("fields")
+        recs = cls.read(ids)
+        if fields:
+            recs = [{k: v for k, v in r.items() if k in fields or k == "id"}
+                    for r in recs]
+        for r in recs:
+            r.pop("password", None)
+        return _hide_fields(session, model, recs)
+    if method == "search":
+        domain = _scope_domain(model, args[0] if args else [], session)
+        allowed = _allowed_ids(model, domain, session)
+        if allowed is not None:
+            domain = list(domain) + [("id", "in", list(allowed))]
+        return cls.search(domain, limit=kwargs.get("limit"),
+                          offset=kwargs.get("offset", 0),
+                          order=kwargs.get("order"))
+    if method == "search_count":
+        domain = _scope_domain(model, args[0] if args else [], session)
+        allowed = _allowed_ids(model, domain, session)
+        if allowed is not None:
+            domain = list(domain) + [("id", "in", list(allowed))]
+        return cls.search_count(domain)
+    if method == "write":
+        ids = args[0]
+        if isinstance(ids, int):
+            ids = [ids]
+        if not _is_admin(session) and "company_id" in cls._fields:
+            allowed = set(cls.search(_scope_domain(model, [], session)))
+            ids = [i for i in ids if i in allowed]
+        ok = cls.write(ids, args[1])
+        _FIELDS_CACHE.pop(model, None)
+        _audit(session, "write", model, ids, args[1])
+        return ok
+    if method == "unlink":
+        ids = args[0]
+        if isinstance(ids, int):
+            ids = [ids]
+        if not _is_admin(session) and "company_id" in cls._fields:
+            allowed = set(cls.search(_scope_domain(model, [], session)))
+            ids = [i for i in ids if i in allowed]
+        ok = cls.unlink(ids)
+        _audit(session, "unlink", model, ids)
+        return ok
+    if method == "fields_get":
+        cached = _FIELDS_CACHE.get(model)
+        if cached is not None:
+            return cached
+        out = cls.fields_get()
+        if not _is_admin(session):
+            out.pop("password", None)
+        _FIELDS_CACHE[model] = out
+        return out
+    if method == "display_for":
+        return cls.display_for(args[0])
+    if method == "name_search":
+        term = args[0] if args else ""
+        ids = cls.search([("name", "ilike", term)], limit=kwargs.get("limit", 50)) \
+            if "name" in cls._fields else cls.search([], limit=kwargs.get("limit", 50))
+        return cls.display_for(ids)
+
+    # custom method on the model
+    fn = getattr(cls, method, None)
+    if fn is None or method.startswith("_"):
+        raise ApiError(f"Method {method} not found on {model}", 404)
+    return fn(*args, **kwargs)
+
+
+def dispatch(payload):
+    """Handle a JSON-RPC request payload. Returns a JSON string response."""
+    try:
+        if isinstance(payload, (bytes, bytearray)):
+            payload = payload.decode("utf-8")
+        req = json.loads(payload) if isinstance(payload, str) else payload
+    except Exception as e:
+        return _error(None, f"Invalid JSON: {e}", -32700)
+
+    req_id = req.get("id")
+    method = req.get("method")
+    params = req.get("params", {})
+
+    try:
+        # token may arrive at top level or inside kwargs
+        token = params.get("token")
+        if not token and isinstance(params.get("kwargs"), dict):
+            token = params["kwargs"].get("token")
+        session = _session_user(token) if token else None
+
+        if method in ("login", "authenticate"):
+            user = _do_login(params.get("login"), params.get("password"), params.get("code"))
+            return _ok(req_id, _login_result(user))
+
+        if method == "sessions_list":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            if not _is_admin(session):
+                raise ApiError("Not allowed", 403)
+            now = time.time()
+            out = []
+            for tok, s in list(_SESSIONS.items()):
+                exp = s.get("exp", 0)
+                out.append({"token": tok[:8] + "\u2026", "user_id": s.get("user_id"),
+                            "login": s.get("login"), "exp": exp,
+                            "left": int(exp - now)})
+            result = out
+        elif method == "session_revoke":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            if not _is_admin(session):
+                raise ApiError("Not allowed", 403)
+            tok = params.get("token", "")
+            _SESSIONS.pop(tok, None)
+            result = True
+        elif method == "call_kw":
+            model = params.get("model")
+            m = params.get("method")
+            args = params.get("args", [])
+            kwargs = params.get("kwargs", {})
+            if not model and m in ("login", "authenticate"):
+                a0 = args[0] if args and isinstance(args[0], dict) else {}
+                user = _do_login(params.get("login") or a0.get("login"),
+                                 params.get("password") or a0.get("password"),
+                                 params.get("code") or a0.get("code"))
+                return _ok(req_id, _login_result(user))
+            if m not in _PUBLIC_METHODS and session is None:
+                raise ApiError("Authentication required", 401)
+            if isinstance(kwargs, dict):
+                kwargs.pop("token", None)
+            result = call_kw(model, m, args, kwargs, session)
+        elif method == "list_models":
+            result = _list_models()
+        elif method == "list_modules":
+            from .loader import module_list
+            result = module_list()
+        elif method == "import_csv":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _import_csv(params.get("model"), params.get("csv", ""))
+            _audit(session, "import", params.get("model"), None)
+        elif method == "ping":
+            result = {"status": "ok"}
+        elif method == "metrics":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _metrics()
+        elif method == "read_group":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _read_group(params.get("model"), params.get("domain", []),
+                                 params.get("groupby"), params.get("aggregate", []))
+        elif method == "global_search":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _global_search(params.get("query", ""), params.get("limit", 5))
+        elif method == "filters_list":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _filters_list(params.get("model"), session)
+        elif method == "filters_save":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _filters_save(params.get("model"), params.get("name"),
+                                   params.get("domain"), params.get("context"),
+                                   params.get("sort"), params.get("is_default"), session)
+        elif method == "filters_delete":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _filters_delete(params.get("filter_id"), session)
+        elif method == "chatter_post":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _chatter_post(params.get("model"), params.get("res_id"),
+                                   params.get("body"), params.get("message_type"),
+                                   params.get("parent_id"), session)
+        elif method == "chatter_fetch":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _chatter_fetch(params.get("model"), params.get("res_id"),
+                                    params.get("limit", 50))
+        elif method == "activity_create":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _activity_create(params.get("model"), params.get("res_id"),
+                                      params.get("activity_type"), params.get("summary"),
+                                      params.get("note"), params.get("date_deadline"),
+                                      params.get("user_id"), session)
+        elif method == "activity_fetch":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _activity_fetch(params.get("model"), params.get("res_id"))
+        elif method == "activity_done":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _activity_done(params.get("activity_id"), session)
+        elif method == "activity_types":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _activity_types()
+        elif method == "report_render":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _report_render(params.get("report_name"), params.get("ids", []), session)
+        elif method == "report_templates":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _report_templates(params.get("model"), session)
+        elif method == "chat_channels":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _chat_channels(session)
+        elif method == "chat_messages":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _chat_messages(params.get("channel_id"),
+                                    params.get("after", 0))
+        elif method == "chat_send":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _chat_send(session, params.get("channel_id"),
+                                params.get("body", ""))
+        elif method == "my_menu":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _my_menu(session)
+        elif method == "export_pdf":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            result = _export_pdf(params.get("model"), params.get("domain", []))
+            _audit(session, "export", params.get("model"), None)
+        elif method == "consolidated":
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            from .orm import registry
+            result = registry.get("report.consolidated").compute(
+                params.get("model"), params.get("field", "amount_total"))
+        elif method in ("export_csv", "export_xlsx"):
+            if session is None:
+                raise ApiError("Authentication required", 401)
+            model = params.get("model")
+            domain = params.get("domain", [])
+            fn = _export_csv if method == "export_csv" else _export_xlsx
+            result = fn(model, domain)
+            _audit(session, "export", model, None)
+        else:
+            raise ApiError(f"Unknown method: {method}", -32601)
+        return _ok(req_id, result)
+    except ApiError as e:
+        return _error(req_id, e.message, e.code)
+    except Exception as e:
+        return _error(req_id, str(e), 500)
+
+
+def _global_search(query, limit=5):
+    """Global search across all models - returns grouped results."""
+    if not query or len(query) < 2:
+        return {"models": []}
+    query = query.strip()
+    out = {"models": []}
+    # Models to search (name, description, key fields)
+    searchable = [
+        ("res.partner", "جهات الاتصال", ["name", "ref", "email", "phone"]),
+        ("product.product", "المنتجات", ["name", "default_code", "barcode"]),
+        ("sale.order", "أوامر البيع", ["name", "partner_id", "client_order_ref"]),
+        ("purchase.order", "أوامر الشراء", ["name", "partner_id", "origin"]),
+        ("stock.picking", "أذونات النقل", ["name", "origin", "partner_id"]),
+        ("account.move", "الفواتير/القيود", ["name", "ref", "partner_id"]),
+        ("mrp.production", "أوامر الإنتاج", ["name", "origin", "product_id"]),
+        ("res.users", "المستخدمين", ["name", "login", "email"]),
+        ("stock.lot", "الدفعات/التشغيلة", ["name", "ref", "product_id"]),
+        ("hr.employee", "الموظفين", ["name", "work_email", "work_phone"]),
+    ]
+    for model_name, label, fields in searchable:
+        cls = registry.get(model_name)
+        if not cls:
+            continue
+        # Build domain: OR on all fields
+        domain = []
+        for f in fields:
+            if f in cls._fields:
+                domain = [["|"] + domain + [[f, "ilike", query]]] if domain else [[f, "ilike", query]]
+        if not domain:
+            continue
+        try:
+            ids = cls.search(domain, limit=limit)
+            if not ids:
+                continue
+            recs = cls.read(ids, load=False)
+            display = cls.display_for(ids)
+            items = []
+            for r in recs:
+                items.append({
+                    "id": r["id"],
+                    "display": display.get(r["id"], r.get("name") or f"#{r['id']}"),
+                    "url": f"/web#model={model_name}&id={r['id']}",
+                })
+            out["models"].append({
+                "model": model_name,
+                "label": label,
+                "count": len(items),
+                "items": items,
+            })
+        except Exception:
+            continue
+    return out
+
+
+def _filters_list(model, session):
+    Filters = registry.get("ir.filters")
+    if not Filters:
+        return {"filters": []}
+    uid = session["user_id"]
+    domain = [["model", "=", model], ["user_id", "=", uid]]
+    ids = Filters.search(domain, order="is_default desc, name")
+    recs = Filters.read(ids, load=False)
+    return {"filters": recs}
+
+
+def _filters_save(model, name, domain, context, sort, is_default, session):
+    Filters = registry.get("ir.filters")
+    if not Filters:
+        raise ApiError("Filters model not available", 500)
+    uid = session["user_id"]
+    # If setting as default, unset other defaults for this model/user
+    if is_default:
+        existing = Filters.search([["model", "=", model], ["user_id", "=", uid], ["is_default", "=", True]])
+        if existing:
+            Filters.write(existing, {"is_default": False})
+    vals = {
+        "name": name,
+        "model": model,
+        "domain": domain or "[]",
+        "context": context or "{}",
+        "sort": sort or "[]",
+        "user_id": uid,
+        "is_default": is_default or False,
+    }
+    # Check if filter with same name/model/user exists
+    exist = Filters.search([["model", "=", model], ["name", "=", name], ["user_id", "=", uid]])
+    if exist:
+        Filters.write(exist, vals)
+        return {"id": exist[0], "created": False}
+    fid = Filters.create(vals)
+    return {"id": fid, "created": True}
+
+
+def _filters_delete(filter_id, session):
+    Filters = registry.get("ir.filters")
+    if not Filters:
+        raise ApiError("Filters model not available", 500)
+    uid = session["user_id"]
+    # Verify ownership
+    rec = Filters.read([filter_id], load=False)
+    if not rec or rec[0]["user_id"] != uid:
+        raise ApiError("Not found", 404)
+    Filters.unlink([filter_id])
+    return True
+
+
+# --- Chatter (mail.message) ---
+def _chatter_post(model, res_id, body, message_type, parent_id, session):
+    Msg = registry.get("mail.message")
+    if not Msg:
+        raise ApiError("Chatter not available", 500)
+    # Get current user's partner
+    User = registry.get("res.users")
+    user = User.read([session["user_id"]], load=False)[0]
+    author_id = user.get("partner_id")
+    vals = {
+        "model": model,
+        "res_id": int(res_id),
+        "body": body or "",
+        "message_type": message_type or "comment",
+        "author_id": author_id,
+        "parent_id": parent_id,
+    }
+    mid = Msg.create(vals)
+    return {"id": mid}
+
+
+def _chatter_fetch(model, res_id, limit):
+    Msg = registry.get("mail.message")
+    if not Msg:
+        return {"messages": []}
+    ids = Msg.search([["model", "=", model], ["res_id", "=", int(res_id)]], limit=limit, order="id desc")
+    msgs = Msg.read(ids, load=False)
+    # Enrich with author name
+    Partner = registry.get("res.partner")
+    if Partner and msgs:
+        author_ids = [m.get("author_id") for m in msgs if m.get("author_id")]
+        if author_ids:
+            authors = Partner.read(author_ids, load=False)
+            author_map = {a["id"]: a.get("name", "") for a in authors}
+            for m in msgs:
+                m["author_name"] = author_map.get(m.get("author_id"), "")
+    return {"messages": msgs}
+
+
+# --- Activities (mail.activity) ---
+def _activity_create(model, res_id, activity_type, summary, note, date_deadline, user_id, session):
+    Act = registry.get("mail.activity")
+    if not Act:
+        raise ApiError("Activities not available", 500)
+    uid = user_id or session["user_id"]
+    vals = {
+        "activity_type": activity_type or "todo",
+        "summary": summary,
+        "note": note or "",
+        "model": model,
+        "res_id": int(res_id),
+        "user_id": uid,
+        "date_deadline": date_deadline or fields.Date.today(),
+    }
+    aid = Act.create(vals)
+    return {"id": aid}
+
+
+def _activity_fetch(model, res_id):
+    Act = registry.get("mail.activity")
+    if not Act:
+        return {"activities": []}
+    ids = Act.search([["model", "=", model], ["res_id", "=", int(res_id)], ["state", "=", "planned"]], order="date_deadline")
+    acts = Act.read(ids, load=False)
+    # Enrich with user name and activity type info
+    User = registry.get("res.users")
+    ActType = registry.get("mail.activity.type")
+    if acts:
+        user_ids = [a.get("user_id") for a in acts if a.get("user_id")]
+        if user_ids:
+            users = User.read(user_ids, load=False)
+            user_map = {u["id"]: u.get("name", "") for u in users}
+            for a in acts:
+                a["user_name"] = user_map.get(a.get("user_id"), "")
+    if ActType and acts:
+        type_ids = [a.get("activity_type") for a in acts]  # This is selection, not many2one
+        # activity_type is a selection field, not many2one
+    return {"activities": acts}
+
+
+def _activity_done(activity_id, session):
+    Act = registry.get("mail.activity")
+    if not Act:
+        raise ApiError("Activities not available", 500)
+    Act.write([int(activity_id)], {"state": "done"})
+    return True
+
+
+def _activity_types():
+    ActType = registry.get("mail.activity.type")
+    if not ActType:
+        return {"types": []}
+    ids = ActType.search([])
+    types = ActType.read(ids, load=False)
+    return {"types": types}
+
+
+def _report_render(report_name: str, ids: list, session):
+    """Render a QWeb report for given record IDs."""
+    ReportModel = registry.get("ir.actions.report")
+    QWebModel = registry.get("ir.qweb")
+    if not ReportModel or not QWebModel:
+        raise ApiError("Report engine not available", 500)
+    
+    # Get report definition
+    report_ids = ReportModel.search([["report_name", "=", report_name]])
+    if not report_ids:
+        raise ApiError(f"Report not found: {report_name}", 404)
+    report = ReportModel.read(report_ids)[0]
+    
+    # Get template
+    template_ids = QWebModel.search([["key", "=", report_name]])
+    if not template_ids:
+        raise ApiError(f"Template not found: {report_name}", 404)
+    template = QWebModel.read(template_ids)[0]
+    
+    # Get model class
+    model_name = report["model"]
+    ModelClass = registry.get(model_name)
+    if not ModelClass:
+        raise ApiError(f"Model not found: {model_name}", 404)
+    
+    # Read records with display fields (default load=True)
+    records = ModelClass.read(ids)
+    # Resolve line IDs so QWeb templates ($doc.order_line etc.) render complete rows
+    for r in records:
+        _resolve_lines(model_name, r)
+        # Resolve partner_id/user_id to full records so QWeb templates can access $doc.partner_id.street etc.
+        if r.get("partner_id"):
+            Partner = registry.get("res.partner")
+            try:
+                r["partner_id"] = Partner.read([r["partner_id"]])[0]
+            except Exception:
+                pass
+        if r.get("user_id"):
+            User = registry.get("res.users")
+            try:
+                r["user_id"] = User.read([r["user_id"]])[0]
+            except Exception:
+                pass
+    if not records:
+        raise ApiError("No records found", 404)
+    
+    # Prepare render context
+    user_id = session["user_id"]
+    User = registry.get("res.users")
+    user = User.read([user_id])[0]
+    company_id = user.get("company_id")
+    Company = registry.get("res.company")
+    company = Company.read([company_id])[0] if company_id else {}
+    
+    if report.get("multi"):
+        values = {"docs": records, "doc_ids": ids, "doc_model": model_name}
+    else:
+        values = {"doc": records[0], "doc_ids": ids, "doc_model": model_name}
+    
+    values.update({
+        "user": user,
+        "company": company,
+        "report": report,
+    })
+    
+    # Import and use qweb engine
+    from . import qweb
+    from .printing import _resolve_lines
+    engine = qweb.QWebEngine({
+        "ir.qweb": QWebModel,
+        "ir.actions.report": ReportModel,
+        model_name: ModelClass,
+        "res.users": User,
+        "res.company": Company,
+        "user": user,
+        "company": company,
+    })
+    engine.load_template(report_name, template["arch"])
+    html = engine.render(report_name, values)
+    
+    # If PDF, convert to PDF
+    if report.get("report_type") == "qweb-pdf":
+        pdf_bytes = qweb.build_pdf_from_html(html, report.get("paperformat_id"), values)
+        import base64
+        filename = report_name.replace(".", "_") + ".pdf"
+        if report.get("print_report_name"):
+            # Evaluate print_report_name expression (simplified)
+            try:
+                filename = eval(report["print_report_name"], {"object": records[0]}) + ".pdf"
+            except Exception:
+                pass
+        return {
+            "content": base64.b64encode(pdf_bytes).decode("ascii"),
+            "filename": filename,
+            "content_type": "application/pdf"
+        }
+    
+    return {"html": html, "content_type": "text/html"}
+
+
+def _report_templates(model: str, session):
+    """List available report templates for a model."""
+    QWebModel = registry.get("ir.qweb")
+    ReportModel = registry.get("ir.actions.report")
+    if not QWebModel or not ReportModel:
+        return {"templates": []}
+    
+    # Find reports for this model
+    report_ids = ReportModel.search([["model", "=", model]])
+    reports = ReportModel.read(report_ids, load=False)
+    
+    # Get templates
+    template_keys = [r["report_name"] for r in reports]
+    templates = []
+    for key in template_keys:
+        t_ids = QWebModel.search([["key", "=", key]])
+        if t_ids:
+            t = QWebModel.read(t_ids, load=False)[0]
+            templates.append({
+                "key": key,
+                "name": t["name"],
+                "model": t["model"],
+            })
+    return {"templates": templates}
+
+
+def _chat_channels(session):
+    Ch = registry.get("chat.channel")
+    if Ch is None:
+        return []
+    ids = Ch.search([["active", "=", True]])
+    out = []
+    for ch in Ch.read(ids):
+        out.append({"id": ch["id"], "name": ch.get("name"),
+                    "type": ch.get("channel_type")})
+    return out
+
+
+def _chat_messages(channel_id, after=0):
+    M = registry.get("chat.message")
+    if M is None or not channel_id:
+        return []
+    ids = M.search([["channel_id", "=", channel_id], ["id", ">", int(after)]],
+                   limit=200, order="id")
+    out = []
+    disp = registry.get("res.users").display_for(
+        [m["user_id"] for m in M.read(ids, load=False) if m.get("user_id")]) \
+        if ids else {}
+    for m in M.read(ids, load=False):
+        out.append({"id": m["id"], "user_id": m.get("user_id"),
+                    "user": disp.get(m.get("user_id"), "?"),
+                    "body": m.get("body"), "date": m.get("date")})
+    return out
+
+
+def _chat_send(session, channel_id, body):
+    M = registry.get("chat.message")
+    if M is None or not channel_id or not (body or "").strip():
+        return None
+    import datetime
+    mid = M.create({"channel_id": channel_id, "user_id": session["user_id"],
+                    "body": body.strip(),
+                    "date": datetime.datetime.now().strftime("%H:%M")})
+    _audit(session, "chat", "chat.message", mid)
+    return mid
+
+
+def _my_menu(session):
+    User = registry.get("res.users")
+    Group = registry.get("res.groups")
+    if User is None or Group is None:
+        return {"all": True, "apps": []}
+    rec = User.read([session["user_id"]], load=False)[0]
+    group_ids = rec.get("groups") or []
+    if not group_ids:
+        # No groups: allow all apps by default
+        return {"all": True, "apps": []}
+    apps = set()
+    for grow in Group.read(group_ids, load=False):
+        access = (grow.get("menu_access") or "").strip()
+        if access == "all":
+            return {"all": True, "apps": []}
+        for token in access.split(","):
+            token = token.strip()
+            if token:
+                apps.add(token)
+    if not apps:
+        # Groups exist but no menu_access tokens: allow all apps
+        return {"all": True, "apps": []}
+    return {"all": False, "apps": sorted(apps)}
+
+
+def _export_columns(cls):
+    preferred = ["name", "ref", "code", "login", "state", "date", "date_order",
+                 "partner_id", "product_id", "quantity", "amount_total"]
+    cols = [c for c in preferred if c in cls._fields]
+    for c in cls._fields:
+        if len(cols) >= 10:
+            break
+        if c not in cols and c not in ("password", "datas", "description") \
+                and not hasattr(cls._fields[c], "comodel"):
+            cols.append(c)
+    return cols
+
+
+def _export_rows(model, domain, limit=10000):
+    cls = _get_model(model)
+    cols = _export_columns(cls)
+    ids = cls.search(domain or [], limit=limit)
+    recs = cls.read(ids) if ids else []
+    disp = cls.display_for(ids) if ids else {}
+    headers = [cls._fields[c].string or c for c in cols]
+    rows = []
+    for r in recs:
+        row = []
+        for c in cols:
+            v = r.get(c)
+            if v is None:
+                row.append("")
+            elif hasattr(cls._fields[c], "comodel"):
+                row.append(r.get(c + "_display") or v)
+            else:
+                row.append(v)
+        rows.append(row)
+    return headers, rows
+
+
+def _export_csv(model, domain):
+    import base64
+    headers, rows = _export_rows(model, domain)
+    import csv as _csv
+    import io
+    buf = io.StringIO()
+    w = _csv.writer(buf)
+    w.writerow(headers)
+    for row in rows:
+        w.writerow(row)
+    data = "\ufeff" + buf.getvalue()  # BOM for Excel UTF-8
+    return {"filename": f"{model.replace('.', '_')}.csv",
+            "content": base64.b64encode(data.encode("utf-8")).decode("ascii")}
+
+
+def _export_pdf(model, domain):
+    from . import pdf
+    headers, rows = _export_rows(model, domain)
+    return pdf.build(model, [("السجلات", rows)]).hex()
+
+
+def _export_xlsx(model, domain):
+    import base64
+    import io
+    from openpyxl import Workbook
+    headers, rows = _export_rows(model, domain)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.replace(".", "_")[:31]
+    ws.append(headers)
+    for row in rows:
+        ws.append(row)
+    for i, _ in enumerate(headers, start=1):
+        ws.column_dimensions[chr(64 + i) if i <= 26 else "A"].width = 18
+    buf = io.BytesIO()
+    wb.save(buf)
+    return {"filename": f"{model.replace('.', '_')}.xlsx",
+            "content": base64.b64encode(buf.getvalue()).decode("ascii")}
+
+
+def _metrics():
+    from . import db
+    now = time.time()
+    _purge_sessions()
+    counts = {}
+    for name, cls in registry.models.items():
+        try:
+            counts[name] = cls.search_count([])
+        except Exception:
+            counts[name] = -1
+    return {
+        "uptime_seconds": int(now - _START_TIME),
+        "backend": db.backend(),
+        "active_sessions": len(_SESSIONS),
+        "models": len(registry.models),
+        "records": counts,
+    }
+
+
+def _read_group(model_name, domain, groupby, aggregate):
+    cls = registry.get(model_name)
+    if cls is None:
+        raise ApiError(f"Unknown model: {model_name}", 404)
+    agg = [(a[0], a[1]) for a in aggregate if isinstance(a, (list, tuple)) and len(a) == 2]
+    return cls.read_group(domain=domain, groupby=groupby, aggregate=agg)
+
+
+def _purge_sessions():
+    now = time.time()
+    for tok in [t for t, s in _SESSIONS.items() if s["exp"] < now]:
+        _SESSIONS.pop(tok, None)
+
+
+def _do_login(login, password, code=None):
+    if not login or password is None:
+        raise ApiError("بيانات الدخول مطلوبة", 400)
+    now = time.time()
+    rec = _LOGIN_FAILS.get(login)
+    if rec and rec[2] and rec[2] > now:
+        raise ApiError("تم حظر الدخول مؤقتاً. حاول بعد 5 دقائق", 429)
+    User = registry.get("res.users")
+    user = User.authenticate(login, password) if User else None
+    if not user:
+        if rec is None or now - rec[1] > _LOCK_SECONDS:
+            rec = [0, now, 0]
+        rec[0] += 1
+        if rec[0] >= _MAX_FAILS:
+            rec[2] = now + _LOCK_SECONDS
+        _LOGIN_FAILS[login] = rec
+        raise ApiError("اسم المستخدم أو كلمة المرور غير صحيحة", 401)
+    _LOGIN_FAILS.pop(login, None)
+    if user.get("totp_enabled"):
+        User = registry.get("res.users")
+        if not code or not User.totp_verify(user.get("totp_secret"), code):
+            raise ApiError("رمز التحقق الثنائي (2FA) غير صحيح", 401)
+    return user
+
+
+def _login_result(user):
+    tok = _new_session(user)
+    return {"token": tok, "user": {"id": user["id"],
+                                   "name": user.get("name"),
+                                   "login": user.get("login"),
+                                   "company_id": user.get("company_id"),
+                                   "branch_id": user.get("branch_id")}}
+
+
+def _import_csv(model, csv_text):
+    """Import rows from CSV text (first line = field names)."""
+    import csv as _csv
+    import io
+    cls = registry.get(model)
+    if cls is None:
+        raise ApiError(f"Unknown model: {model}", 404)
+    reader = _csv.DictReader(io.StringIO(csv_text))
+    created = 0
+    errors = []
+    from . import fields as f
+    for i, row in enumerate(reader, start=2):
+        vals = {}
+        for k, v in row.items():
+            if k is None:
+                continue
+            field = cls._fields.get(k)
+            if field is None:
+                continue
+            if v in (None, ""):
+                continue
+            if isinstance(field, f.Integer):
+                try: vals[k] = int(float(v))
+                except Exception: vals[k] = None
+            elif isinstance(field, f.Float):
+                try: vals[k] = float(v)
+                except Exception: vals[k] = None
+            elif isinstance(field, f.Boolean):
+                vals[k] = v.strip().lower() in ("1", "true", "نعم", "yes")
+            else:
+                vals[k] = v
+        try:
+            cls.create(vals)
+            created += 1
+        except Exception as e:
+            errors.append(f"سطر {i}: {e}")
+    return {"created": created, "errors": errors}
+
+
+def _list_models():
+    out = []
+    for name, cls in sorted(registry.models.items()):
+        out.append({
+            "model": name,
+            "description": cls._description or name,
+            "count": cls.search_count([]),
+        })
+    return out
+
+
+def _ok(req_id, result):
+    return dumps({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+
+def _error(req_id, message, code):
+    return dumps({"jsonrpc": "2.0", "id": req_id,
+                  "error": {"code": code, "message": message}})

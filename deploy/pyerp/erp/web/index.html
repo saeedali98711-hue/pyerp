@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#6d5efc">
+  <meta name="description" content="PyERP">
+  <title>PyERP v14.0</title>
+  <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+  <link rel="stylesheet" href="/static/style.css?v=26">
+  <link rel="manifest" href="/static/manifest.json">
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">P</span>
+        <span class="brand-name">PyERP</span>
+      </div>
+      <div class="topbar-apps" id="topbar-apps"></div>
+      <div class="topbar-right">
+        <button class="tb-btn" id="sidebar-toggle" title="القائمة الجانبية" onclick="toggleSidebar()">☰</button>
+        <button class="tb-btn" id="color-toggle" title="الألوان" onclick="cycleColor()">🎨</button>
+        <button class="tb-btn" id="theme-toggle" title="الوضع الليلي" onclick="toggleTheme()">☀</button>
+        <span class="ver-chip" id="ver-chip">v14.0</span>
+        <span class="user-chip" id="user-chip">admin</span>
+      </div>
+    </header>
+    <div class="main">
+      <nav class="sidebar" id="sidebar"></nav>
+      <section class="content" id="content">
+        <div class="welcome" id="welcome">
+          <h1>مرحباً بك في PyERP</h1>
+          <p>نظام ERP متكامل مبني بالبايثون — اختر تطبيقاً من القائمة للبدء.</p>
+          <div class="cards" id="app-cards"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div id="splash"><div class="sp-logo">P</div><div class="sp-bar"><i></i></div></div>
+  <nav class="bottom-nav" id="bottom-nav"></nav>
+  <div id="modal-root"></div>
+  <script src="/static/app.js?v=59"></script>
+  <script>
+    setTimeout(function () {
+      var sp = document.getElementById("splash");
+      if (sp) { sp.style.display = "none"; }
+    }, 1500);
+  </script>
+</body>
+</html>

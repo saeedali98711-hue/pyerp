@@ -1,0 +1,11 @@
+{
+  "name": "PyERP",
+  "short_name": "PyERP",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f0f23",
+  "theme_color": "#6d5efc",
+  "icons": [
+    { "src": "/static/favicon.ico", "sizes": "any", "type": "image/x-icon" }
+  ]
+}

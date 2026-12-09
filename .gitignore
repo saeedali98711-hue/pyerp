@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+pg/
+dist/
+build/
+backups/
+cloudflared/
+*.sqlite
+*.sqlite3
+*.zip
+*.log
+tunnel.err
+.env
+*.pem
+*.key
