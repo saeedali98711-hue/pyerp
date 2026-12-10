@@ -1040,7 +1040,7 @@ function listColumns(model, fields) {
   const cols = preferred.filter(f => fields[f]);
   for (const f of Object.keys(fields)) {
     if (cols.length >= 7) break;
-    if (!cols.includes(f) && !["active","description","notes","datas"].includes(f)
+    if (!cols.includes(f) && !["active","description","notes","datas","model_access","field_access"].includes(f)
         && fields[f].type !== "one2many" && fields[f].type !== "many2many") cols.push(f);
   }
   return cols.slice(0, 7);
@@ -1063,7 +1063,11 @@ function renderTable(wrap, menu, fields, recs, display) {
     const cb = el("input", { type: "checkbox", class: "row-select", value: rec.id, style: "width:16px;height:16px;cursor:pointer" });
     cb.onclick = (e) => { e.stopPropagation(); updateBulkToolbar(); };
     tr.appendChild(el("td", { style: "text-align:center" }, cb));
-    cols.forEach(c => tr.appendChild(el("td", {}, cellText(rec, c, fields, display))));
+    cols.forEach(c => {
+      const t = cellText(rec, c, fields, display);
+      const long = typeof t === "string" && !t.includes("<") && t.length > 40;
+      tr.appendChild(el("td", long ? { title: t } : {}, long ? t.slice(0, 40) + "…" : t));
+    });
     tbody.appendChild(tr);
   });
   table.appendChild(tbody);
@@ -1354,6 +1358,13 @@ function cellText(rec, c, fields, display) {
   if (f.type === "boolean") return v ? "✔" : "✘";
   if (f.type === "float") return v != null ? Number(v).toFixed(2) : "";
   if (c === "state" && v) return `<span class="badge ${v}">${stateLabel(v)}</span>`;
+  if (c === "menu_access" && v) {
+    if (v === "all") return "كل الصلاحيات";
+    return String(v).split(",").map(x => {
+      const a = (typeof APPS !== "undefined") ? APPS.find(ap => ap.id === x.trim()) : null;
+      return a ? a.title : x.trim();
+    }).join("، ");
+  }
   return v == null ? "" : String(v);
 }
 
