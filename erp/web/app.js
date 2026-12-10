@@ -1374,8 +1374,11 @@ function cellText(rec, c, fields, display) {
 
 function stateLabel(s) {
   const map = { draft:"مسودة", sent:"مُرسل", sale:"مؤكد", done:"مكتمل", cancel:"ملغى",
-    purchase:"أمر شراء", posted:"مُرحّل", paid:"مدفوع", opened:"مفتوح", closed:"مغلق",
-    ready:"جاهز", waiting:"انتظار", confirmed:"مؤكد" };
+    purchase:"أمر شراء", posted:"مُرحّل", paid:"مدفوع", opened:"مفتوح", open:"مفتوح", closed:"مغلق",
+    ready:"جاهز", waiting:"انتظار", confirmed:"مؤكد", confirm:"تأكيد", validate:"اعتماد", refuse:"رفض",
+    in_progress:"قيد التنفيذ", pending:"انتظار", to_invoice:"بانتظار الفاتورة", invoiced:"تمت فوترته",
+    partial:"جزئي", authorized:"مصرح", failed:"فشل", passed:"ناجح", won:"فائز", lost:"خاسر",
+    expired:"منتهي", overdue:"متأخر", active:"نشط", inactive:"غير نشط", new:"جديد" };
   return map[s] || s;
 }
 async function openRecord(model, id) {
@@ -1400,7 +1403,7 @@ async function openRecord(model, id) {
 /* ---------- Form ---------- */
 let editingId = null, editingModel = null, editingMenu = null, editingFields = {};
 
-const STATE_LABELS = { draft: "مسودة", waiting: "انتظار", ready: "جاهز", confirmed: "مؤكد", done: "مكتمل", cancel: "ملغي", open: "مفتوح", closed: "مغلق", paid: "مدفوع", posted: "مرحل" };
+const STATE_LABELS = { draft: "مسودة", waiting: "انتظار", pending: "انتظار", ready: "جاهز", confirmed: "مؤكد", confirm: "تأكيد", validate: "اعتماد", refuse: "رفض", done: "مكتمل", cancel: "ملغي", open: "مفتوح", opened: "مفتوح", closed: "مغلق", paid: "مدفوع", posted: "مرحل", sale: "مؤكد", purchase: "أمر شراء", sent: "مُرسل", in_progress: "قيد التنفيذ", to_invoice: "بانتظار الفاتورة", invoiced: "تمت فوترته", partial: "جزئي", authorized: "مصرح", failed: "فشل", passed: "ناجح", won: "فائز", lost: "خاسر", expired: "منتهي", overdue: "متأخر", active: "نشط", inactive: "غير نشط", new: "جديد" };
 
 async function openForm(model, id, menu) {
   editingModel = model; editingId = id; editingMenu = menu;
@@ -2492,17 +2495,15 @@ async function pollChat() {
 function showLogin() {
   const root = document.getElementById("modal-root") || document.body;
   root.innerHTML = "";
-  const wrap = el("div", { style: "position:fixed;inset:0;background:rgba(20,10,18,.55);display:grid;place-items:center;z-index:300" });
-  const card = el("div", { style: "background:var(--card);border-radius:14px;padding:28px 26px;width:340px;box-shadow:0 20px 60px rgba(0,0,0,.4);text-align:center" }, [
-    el("div", { style: "font-size:34px;font-weight:800;color:var(--primary);margin-bottom:4px" }, "P"),
-    el("h2", { style: "margin:0 0 18px;color:var(--primary-dark)" }, "تسجيل الدخول"),
+  const wrap = el("div", { class: "login-wrap" });
+  const card = el("div", { class: "login-card" }, [
+    el("div", { class: "login-logo" }, "P"),
+    el("h2", {}, "تسجيل الدخول"),
   ]);
-  const user = el("input", { type: "text", placeholder: "اسم المستخدم",
-    style: "width:100%;padding:10px 12px;margin-bottom:10px;border:1px solid var(--border);border-radius:8px;font-size:14px" });
-  const pass = el("input", { type: "password", placeholder: "كلمة المرور",
-    style: "width:100%;padding:10px 12px;margin-bottom:14px;border:1px solid var(--border);border-radius:8px;font-size:14px" });
-  const err = el("div", { style: "color:var(--danger);font-size:13px;min-height:18px;margin-bottom:8px" });
-  const btn = el("button", { class: "btn primary", style: "width:100%;padding:11px" }, "دخول");
+  const user = el("input", { type: "text", placeholder: "اسم المستخدم" });
+  const pass = el("input", { type: "password", placeholder: "كلمة المرور" });
+  const err = el("div", { class: "login-err" });
+  const btn = el("button", { class: "btn primary login-btn" }, "دخول");
   async function submit() {
     err.textContent = "";
     try {
