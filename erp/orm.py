@@ -1,5 +1,6 @@
 """Odoo-like ORM: BaseModel, metaclass, and the global model registry."""
 import json
+import threading
 from . import db
 from . import fields as f
 
@@ -31,6 +32,7 @@ class ModelRegistry:
 
 
 registry = ModelRegistry()
+_REF_COUNTERS = {}
 
 
 class BaseModelMeta(type):
@@ -59,24 +61,55 @@ class BaseModel(metaclass=BaseModelMeta):
     _fields = {}
     _order = "id"
     _sql_constraints = []  # list of (name, sql, message)
+    _ref_lock = threading.Lock()
+    _ref_counter_ready = False
 
     @classmethod
     def _next_ref(cls, prefix, digits=5):
-        """التالي لمرجع تلقائي مثل S00001 أو IN/00012: أكبر رقم موجود للبادئة + 1."""
+        """التالي لمرجع تلقائي مثل S00001 أو IN/00012: أكبر رقم موجود للبادئة + 1.
+
+        Atomic in-process: the counter lives in memory under a lock and
+        is persisted best-effort on a dedicated autocommit connection.
+        The existing-names scan (which also sees the caller's own
+        uncommitted rows) keeps allocation ahead of seeded/imported
+        data across restarts, so uniqueness holds even when the
+        counter write is deferred behind a locked database.
+        """
         import re
-        mx = 0
-        ids = cls.search([])
-        if ids:
+        with cls._ref_lock:
+            mx = 0
+            ids = cls.search([])
+            if ids:
+                try:
+                    recs = cls.read(ids, load=False)
+                except Exception:
+                    recs = cls.read(ids)
+                pat = re.compile(r"^" + re.escape(prefix) + r"(\d+)$")
+                for r in recs:
+                    m = pat.match(str(r.get("name") or "").strip())
+                    if m:
+                        mx = max(mx, int(m.group(1)))
+            key = f"{cls._name}:{prefix}"
+            nxt = max(mx, _REF_COUNTERS.get(key, 0)) + 1
+            _REF_COUNTERS[key] = nxt
             try:
-                recs = cls.read(ids, load=False)
+                db.execute_counter(
+                    'CREATE TABLE IF NOT EXISTS "ref_counter" '
+                    '("prefix" TEXT PRIMARY KEY, "value" INTEGER)')
+                row = db.query_counter_one(
+                    'SELECT "value" FROM "ref_counter" WHERE "prefix" = ?', (key,))
+                if row:
+                    if int(row["value"] or 0) < nxt:
+                        db.execute_counter(
+                            'UPDATE "ref_counter" SET "value" = ? WHERE "prefix" = ?',
+                            (nxt, key))
+                else:
+                    db.execute_counter(
+                        'INSERT INTO "ref_counter" ("prefix", "value") VALUES (?, ?)',
+                        (key, nxt))
             except Exception:
-                recs = cls.read(ids)
-            pat = re.compile(r"^" + re.escape(prefix) + r"(\d+)$")
-            for r in recs:
-                m = pat.match(str(r.get("name") or "").strip())
-                if m:
-                    mx = max(mx, int(m.group(1)))
-        return f"{prefix}{mx + 1:0{digits}d}"
+                pass
+            return f"{prefix}{nxt:0{digits}d}"
 
     # ----- schema -----
     @classmethod
@@ -203,7 +236,51 @@ class BaseModel(metaclass=BaseModelMeta):
         else:
             cur = db.execute(f'INSERT INTO "{cls._table()}" DEFAULT VALUES')
             new_id = cur.lastrowid
+        for fname, field in cls._fields.items():
+            if isinstance(field, f.One2many) and fname in vals \
+                    and vals[fname] is not None:
+                cls._apply_o2m(new_id, fname, field, vals[fname])
         return new_id
+
+    @classmethod
+    def _apply_o2m(cls, rec_id, fname, field, commands):
+        """Apply Odoo-style one2many commands [(0,0,{...}), (1,id,{...}),
+        (2,id,0), (4,id,0), (5,0,0), (6,0,[ids])] or plain dicts."""
+        child = registry.get(field.comodel)
+        if child is None:
+            return
+        if isinstance(commands, dict):
+            commands = [commands]
+        for cmd in commands or []:
+            if isinstance(cmd, dict):
+                v = dict(cmd)
+                v[field.inverse_name] = rec_id
+                child.create(v)
+                continue
+            if not isinstance(cmd, (list, tuple)) or len(cmd) < 2:
+                continue
+            op, cid = cmd[0], cmd[1]
+            cvals = cmd[2] if len(cmd) > 2 and isinstance(cmd[2], dict) else {}
+            if op == 0:
+                v = dict(cvals)
+                v[field.inverse_name] = rec_id
+                child.create(v)
+            elif op == 1:
+                child.write(cid, cvals)
+            elif op == 2:
+                child.unlink(cid if isinstance(cid, (list, tuple)) else [cid])
+            elif op == 4:
+                child.write(cid, {field.inverse_name: rec_id})
+            elif op == 5:
+                for kid in child.search([(field.inverse_name, "=", rec_id)]):
+                    child.unlink(kid)
+            elif op == 6:
+                keep = set(cid or [])
+                for kid in child.search([(field.inverse_name, "=", rec_id)]):
+                    if kid not in keep:
+                        child.unlink(kid)
+                for kid in keep:
+                    child.write(kid, {field.inverse_name: rec_id})
 
     @classmethod
     def _row_to_record(cls, row):
@@ -332,6 +409,29 @@ class BaseModel(metaclass=BaseModelMeta):
         return str(row["id"])
 
     @classmethod
+    def _order_sql(cls, order):
+        """Whitelist-validate an ORDER BY spec (SQL-injection guard)."""
+        parts = []
+        for chunk in str(order or "id").split(","):
+            toks = chunk.strip().split()
+            if not toks:
+                continue
+            fname = toks[0]
+            direction = "ASC"
+            if len(toks) > 1:
+                direction = toks[1].upper()
+                if direction not in ("ASC", "DESC"):
+                    raise ValueError(f"اتجاه ترتيب غير صالح: {toks[1]}")
+            if len(toks) > 2:
+                raise ValueError(f"مواصفة ترتيب غير صالحة: {chunk}")
+            field = cls._fields.get(fname)
+            if fname != "id" and (field is None or isinstance(field, f.One2many)
+                                  or getattr(field, "compute", None)):
+                raise ValueError(f"حقل ترتيب غير معروف: {fname}")
+            parts.append(f'"{fname}" {direction}')
+        return ", ".join(parts) or '"id" ASC'
+
+    @classmethod
     def search(cls, domain=None, limit=None, offset=0, order=None):
         cls._ensure()
         domain = domain or []
@@ -340,7 +440,7 @@ class BaseModel(metaclass=BaseModelMeta):
         sql = f'SELECT * FROM "{cls._table()}"'
         if where:
             sql += " WHERE " + where
-        sql += f' ORDER BY {order}'
+        sql += f' ORDER BY {cls._order_sql(order)}'
         if limit:
             sql += f' LIMIT {int(limit)}'
         if offset:
@@ -350,45 +450,98 @@ class BaseModel(metaclass=BaseModelMeta):
 
     @classmethod
     def _build_domain(cls, domain):
-        clauses = []
+        """Build WHERE clause from an Odoo-style domain.
+
+        Supports flat leaf lists (implicit AND) plus prefix operators
+        | & ! in both stream form (["|"], leaf, leaf) and embedded form
+        (["|", leaf, leaf]) as used by the web UI search.
+        """
         params = []
-        for leaf in domain:
-            if isinstance(leaf, (list, tuple)) and len(leaf) == 3:
-                field, op, value = leaf
-                if isinstance(value, bool):
-                    value = int(value)
-                col = f'"{field}"'
-                if op == "=" and value is None:
-                    clauses.append(f"{col} IS NULL")
-                elif op == "!=" and value is None:
-                    clauses.append(f"{col} IS NOT NULL")
-                elif op == "=":
-                    clauses.append(f"{col} = ?")
-                    params.append(value)
-                elif op == "!=":
-                    clauses.append(f"{col} != ?")
-                    params.append(value)
-                elif op == "ilike":
-                    clauses.append(f"{col} LIKE ?")
-                    params.append(f"%{value}%")
-                elif op == "like":
-                    clauses.append(f"{col} LIKE ?")
-                    params.append(value)
-                elif op in (">", ">=", "<", "<="):
-                    clauses.append(f"{col} {op} ?")
-                    params.append(value)
-                elif op == "in":
-                    ph = ", ".join("?" * len(value))
-                    clauses.append(f"{col} IN ({ph})")
-                    params.extend(value)
-                elif op == "!in":
-                    ph = ", ".join("?" * len(value))
-                    clauses.append(f"{col} NOT IN ({ph})")
-                    params.extend(value)
-                else:
-                    clauses.append(f"{col} = ?")
-                    params.append(value)
-        return " AND ".join(clauses), params
+        tokens = list(domain or [])
+        OPS = ("=", "!=", "ilike", "like", ">", ">=", "<", "<=", "in", "!in")
+
+        def leaf_sql(leaf):
+            field, op, value = leaf
+            if field != "id" and field not in cls._fields:
+                raise ValueError(f"حقل بحث غير معروف: {field}")
+            if isinstance(value, bool):
+                value = int(value)
+            col = f'"{field}"'
+            if op == "=" and value is None:
+                return f"{col} IS NULL"
+            if op == "!=" and value is None:
+                return f"{col} IS NOT NULL"
+            if op == "=":
+                params.append(value)
+                return f"{col} = ?"
+            if op == "!=":
+                params.append(value)
+                return f"{col} != ?"
+            if op == "ilike":
+                params.append(f"%{value}%")
+                return f"CAST({col} AS TEXT) LIKE ?"
+            if op == "like":
+                params.append(value)
+                return f"CAST({col} AS TEXT) LIKE ?"
+            if op in (">", ">=", "<", "<="):
+                params.append(value)
+                return f"{col} {op} ?"
+            if op == "in":
+                if not value:
+                    return "1 = 0"
+                ph = ", ".join("?" * len(value))
+                params.extend(value)
+                return f"{col} IN ({ph})"
+            if op == "!in":
+                if not value:
+                    return "1 = 1"
+                ph = ", ".join("?" * len(value))
+                params.extend(value)
+                return f"{col} NOT IN ({ph})"
+            params.append(value)
+            return f"{col} = ?"
+
+        def is_leaf(tok):
+            return isinstance(tok, (list, tuple)) and len(tok) == 3 \
+                and isinstance(tok[0], str) and tok[0] not in ("|", "&", "!") \
+                and isinstance(tok[1], str) and tok[1] in OPS
+
+        pos = [0]
+
+        def parse_expr(stream=None):
+            # embedded form: ["|", A, B] / ["!", A], A/B leaves or nested
+            if stream is not None:
+                if is_leaf(stream):
+                    return leaf_sql(stream)
+                op = stream[0]
+                if op == "!":
+                    return f"NOT ({parse_expr(stream[1])})"
+                return f"({parse_expr(stream[1])} {'OR' if op == '|' else 'AND'} {parse_expr(stream[2])})"
+            if pos[0] >= len(tokens):
+                return "1 = 1"
+            tok = tokens[pos[0]]
+            pos[0] += 1
+            if isinstance(tok, str) and tok in ("|", "&", "!"):
+                if tok == "!":
+                    return f"NOT ({parse_expr()})"
+                return f"({parse_expr()} {'OR' if tok == '|' else 'AND'} {parse_expr()})"
+            if isinstance(tok, (list, tuple)) and tok and tok[0] in ("|", "&", "!"):
+                if len(tok) == 1:  # stream form ["|"]
+                    if tok[0] == "!":
+                        return f"NOT ({parse_expr()})"
+                    return f"({parse_expr()} {'OR' if tok[0] == '|' else 'AND'} {parse_expr()})"
+                if len(tok) == 3:
+                    return parse_expr(tok)
+                if len(tok) == 2 and tok[0] == "!":
+                    return f"NOT ({parse_expr(tok[1])})"
+            if is_leaf(tok):
+                return leaf_sql(tok)
+            return "1 = 1"
+
+        clauses = []
+        while pos[0] < len(tokens):
+            clauses.append(parse_expr())
+        return " AND ".join(f"({c})" for c in clauses), params
 
     @classmethod
     def write(cls, ids, vals):
@@ -405,13 +558,17 @@ class BaseModel(metaclass=BaseModelMeta):
                 continue
             sets.append(f'"{fname}" = ?')
             params.append(field.to_db(field.validate(value)))
-        if not sets:
-            return True
-        params.extend(ids)
-        ph = ", ".join("?" * len(ids))
-        db.execute(
-            f'UPDATE "{cls._table()}" SET {", ".join(sets)} WHERE id IN ({ph})',
-            params)
+        if sets:
+            params.extend(ids)
+            ph = ", ".join("?" * len(ids))
+            db.execute(
+                f'UPDATE "{cls._table()}" SET {", ".join(sets)} WHERE id IN ({ph})',
+                params)
+        for fname, field in cls._fields.items():
+            if isinstance(field, f.One2many) and fname in vals \
+                    and vals[fname] is not None:
+                for rid in ids:
+                    cls._apply_o2m(rid, fname, field, vals[fname])
         return True
 
     @classmethod
@@ -448,7 +605,7 @@ class BaseModel(metaclass=BaseModelMeta):
         sql = f'SELECT * FROM "{cls._table()}"'
         if where:
             sql += " WHERE " + where
-        sql += f' ORDER BY {cls._order}'
+        sql += f' ORDER BY {cls._order_sql(cls._order)}'
         rows = db.query_all(sql, params)
         recs = [cls._row_to_record(r) for r in rows]
         if not groupby:

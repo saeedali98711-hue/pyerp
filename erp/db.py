@@ -17,6 +17,7 @@ The layer transparently translates the portable SQL used by the ORM
 (`?` placeholders, `PRAGMA table_info`, `AUTOINCREMENT` PKs) to the
 active backend so the rest of the code stays unchanged.
 """
+import contextlib
 import threading
 import os
 
@@ -129,6 +130,7 @@ def get_connection():
 def _reset_thread_conn():
     _local.conn = None
     _local.initialized = False
+    _local.tx_depth = 0
 
 
 def close_connection():
@@ -140,6 +142,14 @@ def close_connection():
             pass
         _local.conn = None
         _local.initialized = False
+    cconn = getattr(_local, "counter_conn", None)
+    if cconn is not None:
+        try:
+            cconn.close()
+        except Exception:
+            pass
+        _local.counter_conn = None
+    _local.tx_depth = 0
 
 
 def reset_connection():
@@ -177,10 +187,12 @@ def execute(query, params=()):
             row = cur.fetchone()
             if row:
                 lastrowid = row["id"]
-        conn.commit()
+        if _tx_depth() == 0:
+            conn.commit()
         return _Cursor(cur, lastrowid)
     cur = conn.execute(sql, params)
-    conn.commit()
+    if _tx_depth() == 0:
+        conn.commit()
     return _Cursor(cur, cur.lastrowid)
 
 
@@ -216,6 +228,96 @@ def commit():
 
 def rollback():
     get_connection().rollback()
+
+
+def _tx_depth():
+    return getattr(_local, "tx_depth", 0)
+
+
+@contextlib.contextmanager
+def transaction():
+    """Atomic unit of work on this thread's connection.
+
+    Nested calls join the outer transaction. The outermost exit commits;
+    any exception rolls everything back. Outside a transaction every
+    execute() keeps the historical autocommit behaviour.
+    """
+    depth = _tx_depth()
+    _local.tx_depth = depth + 1
+    conn = get_connection()
+    if depth == 0 and _backend != "postgres":
+        try:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+        except Exception:
+            _local.tx_depth = depth
+            raise
+    try:
+        yield conn
+    except BaseException:
+        _local.tx_depth = depth
+        if depth == 0:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise
+    _local.tx_depth = depth
+    if depth == 0:
+        conn.commit()
+
+
+_counter_lock = threading.Lock()
+
+
+def _counter_connection():
+    """Dedicated autocommit connection for sequence counters.
+
+    Counter bumps must be instantly visible to every thread and survive
+    a rollback of the caller's transaction, so they never run on the
+    thread's transactional connection.
+    """
+    conn = getattr(_local, "counter_conn", None)
+    if conn is not None:
+        return conn
+    if _backend == "postgres":
+        pg = _load_pg()
+        if isinstance(_pg_cfg, str):
+            conn = pg.connect(_pg_cfg)
+        else:
+            conn = pg.connect(**_pg_cfg)
+        conn.set_session(autocommit=True)
+        from psycopg2.extras import RealDictCursor
+        _local.counter_dict = RealDictCursor
+    else:
+        import sqlite3
+        conn = sqlite3.connect(_db_path, timeout=1, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 200")
+    _local.counter_conn = conn
+    return conn
+
+
+def execute_counter(query, params=()):
+    with _counter_lock:
+        conn = _counter_connection()
+        sql = _translate(query)
+        if _backend == "postgres":
+            cur = conn.cursor(cursor_factory=_local.counter_dict)
+            cur.execute(sql, params)
+            return cur
+        return conn.execute(sql, params)
+
+
+def query_counter_one(query, params=()):
+    with _counter_lock:
+        conn = _counter_connection()
+        sql = _translate(query)
+        if _backend == "postgres":
+            cur = conn.cursor(cursor_factory=_local.counter_dict)
+            cur.execute(sql, params)
+            return cur.fetchone()
+        return conn.execute(sql, params).fetchone()
 
 
 # lazy psycopg2 handle

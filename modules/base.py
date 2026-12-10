@@ -195,8 +195,9 @@ class ResUser(BaseModel):
                 return secrets.compare_digest(dk.hex(), hexhash)
             except Exception:
                 return False
-        # legacy plaintext fallback
-        return secrets.compare_digest(stored, plain)
+        # plaintext is never accepted here; authenticate() migrates legacy
+        # rows transparently (hash-on-login) after a one-time verify
+        return False
 
     @classmethod
     def _policy(cls, pw):
@@ -243,8 +244,17 @@ class ResUser(BaseModel):
         rec = cls.read(ids, load=False)[0]
         if not rec.get("active", True):
             return None
-        if cls.check_password(rec.get("password"), password):
+        stored = rec.get("password") or ""
+        if cls.check_password(stored, password):
             return rec
+        # legacy plaintext row: verify once, then migrate to a pbkdf2 hash
+        if stored and not stored.startswith("pbkdf2_sha256$") \
+                and password and secrets.compare_digest(stored, password):
+            try:
+                cls.write(ids[0], {"password": password})
+                return cls.read(ids, load=False)[0]
+            except Exception:
+                return None
         return None
 
 

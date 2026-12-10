@@ -257,10 +257,38 @@ class ContractRecurring(BaseModel):
     def action_generate(cls, oid):
         import datetime
         r = cls.read(oid, load=False)[0]
+        amount = round((r.get("qty") or 0) * (r.get("price") or 0), 2)
+        Acc = registry.get("account.account")
+        Journal = registry.get("account.journal")
+        Prod = registry.get("product.product")
+
+        def _acc_by_code(code):
+            found = Acc.search([("code", "=", code)], limit=1,) if Acc else []
+            if found:
+                return found[0]
+            any_ids = Acc.search([], limit=1) if Acc else []
+            return any_ids[0] if any_ids else None
+
+        prod_name = r.get("name") or ""
+        if Prod is not None and r.get("product_id"):
+            prec = Prod.read([r["product_id"]], load=False)
+            if prec:
+                prod_name = prec[0].get("name") or prod_name
+        journals = Journal.search([], limit=1) if Journal else []
+        ar_id = _acc_by_code("1200")
+        income_id = _acc_by_code("4000")
+        lines = []
+        if amount and ar_id and income_id:
+            lines = [
+                (0, 0, {"account_id": ar_id, "name": prod_name, "debit": amount}),
+                (0, 0, {"account_id": income_id, "name": prod_name, "credit": amount}),
+            ]
         inv = registry.get("account.move").create({
-            "partner_id": r["partner_id"], "date": datetime.date.today(),
-            "line_ids": [(0, 0, {"product_id": r["product_id"], "name": r["name"],
-                                 "qty": r["qty"], "price": r["price"]})],
+            "journal_id": journals[0] if journals else None,
+            "partner_id": r["partner_id"],
+            "date": datetime.date.today().isoformat(),
+            "amount_total": amount,
+            "line_ids": lines,
         })
         d = {"month": 30, "quarter": 91, "year": 365}[r["interval"]]
         cls.write(oid, {"next_date": (datetime.date.today() + datetime.timedelta(days=d)).isoformat()})

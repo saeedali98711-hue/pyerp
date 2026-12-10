@@ -331,5 +331,187 @@ class SecurityAccountingTest(unittest.TestCase):
             self.Group.unlink([created_here])
 
 
+class P0HardeningTest(unittest.TestCase):
+    """Regression tests for the P0 security hardening batch."""
+
+    def setUp(self):
+        self.Partner = registry.get("res.partner")
+        self.User = registry.get("res.users")
+        self.Group = registry.get("res.groups")
+        self.Move = registry.get("account.move")
+        self.Line = registry.get("account.move.line")
+        self.partner = self.Partner.create({"name": "p0", "customer": True})
+        j = registry.get("account.journal").search([], limit=1)
+        self.journal = j[0] if j else registry.get("account.journal").create(
+            {"name": "p0", "code": "P0T", "type": "general"})
+
+    def _force_delete_move(self, mv):
+        db.execute('DELETE FROM "account_move_line" WHERE move_id = ?', [mv])
+        db.execute('DELETE FROM "account_move" WHERE id = ?', [mv])
+
+    def test_safe_report_name_no_eval(self):
+        rec = {"name": "INV/00001", "id": 7}
+        self.assertEqual(api._safe_report_name("object.name", rec), "INV/00001")
+        self.assertEqual(api._safe_report_name("'INV-%s' % object['name']", rec),
+                         "INV-INV/00001")
+        self.assertEqual(api._safe_report_name("object.name + '-' + str(object.id)", rec),
+                         "INV/00001-7")
+        for evil in ("__import__('os').system('echo pwned')",
+                     "object.__class__.__init__.__globals__",
+                     "[x for x in ().__class__.__base__.__subclasses__()]",
+                     "open('/etc/passwd').read()",
+                     "object.name.upper()"):
+            self.assertIsNone(api._safe_report_name(evil, rec), evil)
+
+    def test_order_whitelist_and_domain_field_validation(self):
+        Order = registry.get("sale.order")
+        with self.assertRaises(ValueError):
+            Order.search([], order="name; DROP TABLE sale_order")
+        with self.assertRaises(ValueError):
+            Order.search([], order="(CASE WHEN 1=1 THEN name END)")
+        with self.assertRaises(ValueError):
+            Order.search([("name\"; DROP TABLE x; --", "=", "a")])
+        with self.assertRaises(ValueError):
+            Order.search([("no_such_field", "=", 1)])
+        ok = Order.search([], order="name desc", limit=1)
+        self.assertIsInstance(ok, list)
+
+    def test_global_search_respects_permissions(self):
+        import json
+        ma = {"account.move": {"read": True, "write": False,
+                               "create": False, "unlink": False}}
+        ses = SecurityAccountingTest()
+        ses.Group = self.Group
+        ses.User = self.User
+        uid, gid, session = ses._user(
+            "p0_gs", {"name": "__p0_gs__", "model_access": json.dumps(ma)})
+        comp = registry.get("res.company").search([], limit=1)
+        comp_id = comp[0] if comp else None
+        if comp_id:
+            self.User.write(uid, {"company_id": comp_id})
+        mv = self.Move.create({"journal_id": self.journal,
+                               "partner_id": self.partner, "name": "P0GSINV1",
+                               "company_id": comp_id})
+        try:
+            out = api._global_search("P0GSINV1", 5, session)
+            names = [m["model"] for m in out["models"]]
+            self.assertIn("account.move", names)
+            self.assertNotIn("res.users", names)
+            out2 = api._global_search("admin", 5, session)
+            self.assertNotIn("res.users", [m["model"] for m in out2["models"]])
+            out3 = api._global_search("P0GSINV1", 5, None)
+            self.assertEqual(out3["models"], [])
+        finally:
+            self._force_delete_move(mv)
+            self.User.unlink([uid])
+            self.Group.unlink([gid])
+
+    def test_totp_secret_never_exposed(self):
+        admin = {"user_id": 1, "login": "admin"}
+        rows = api.call_kw("res.users", "read", [[1]], {}, admin)
+        self.assertTrue(rows)
+        self.assertNotIn("totp_secret", rows[0])
+        self.assertNotIn("password", rows[0])
+        api._FIELDS_CACHE.pop("res.users", None)
+        import json as _json
+        gid2 = self.Group.create({
+            "name": "__p0_fg__",
+            "model_access": _json.dumps({"res.users": {"read": True}})})
+        tmp = self.User.create({"name": "p0 tmp", "login": "__p0_tmp__",
+                                "password": "Tmp12345x", "groups": [gid2]})
+        try:
+            plain = {"user_id": tmp, "login": "__p0_tmp__"}
+            fg = api.call_kw("res.users", "fields_get", [[]], {}, plain)
+            self.assertNotIn("totp_secret", fg)
+        finally:
+            self.User.unlink([tmp])
+            self.Group.unlink([gid2])
+            api._FIELDS_CACHE.pop("res.users", None)
+
+    def test_legacy_plaintext_password_migrates_on_login(self):
+        uid = self.User.create({"name": "legacy", "login": "__p0_legacy__",
+                                "password": "Legacy123"})
+        try:
+            db.execute('UPDATE "res_users" SET password = ? WHERE id = ?',
+                       ("PlainLegacy1", uid))
+            self.assertFalse(self.User.check_password("PlainLegacy1", "PlainLegacy1"))
+            rec = self.User.authenticate("__p0_legacy__", "PlainLegacy1")
+            self.assertIsNotNone(rec)
+            stored = self.User.read([uid], load=False)[0]["password"]
+            self.assertTrue(stored.startswith("pbkdf2_sha256$"))
+            self.assertTrue(self.User.check_password(stored, "PlainLegacy1"))
+            self.assertIsNone(self.User.authenticate("__p0_legacy__", "wrong-pass"))
+        finally:
+            self.User.unlink([uid])
+
+    def test_next_ref_unique_under_threads(self):
+        import threading
+        Order = registry.get("sale.order")
+        got = []
+        lock = threading.Lock()
+
+        def worker():
+            v = Order._next_ref("P0T/")
+            with lock:
+                got.append(v)
+
+        threads = [threading.Thread(target=worker) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(got), 12)
+        self.assertEqual(len(set(got)), 12)
+
+    def test_transaction_rollback_and_commit(self):
+        before = self.Move.search_count([])
+        with self.assertRaises(RuntimeError):
+            with db.transaction():
+                self.Move.create({"journal_id": self.journal,
+                                  "partner_id": self.partner})
+                raise RuntimeError("boom")
+        self.assertEqual(self.Move.search_count([]), before)
+        with db.transaction():
+            mv = self.Move.create({"journal_id": self.journal,
+                                   "partner_id": self.partner})
+        self.assertEqual(self.Move.search_count([]), before + 1)
+        self._force_delete_move(mv)
+
+    def test_create_with_o2m_lines_and_recurring_invoice(self):
+        Acc = registry.get("account.account")
+        ar = Acc.search([("code", "=", "1200")], limit=1)
+        inc = Acc.search([("code", "=", "4000")], limit=1)
+        self.assertTrue(ar and inc)
+        mv = self.Move.create({
+            "journal_id": self.journal, "partner_id": self.partner,
+            "line_ids": [(0, 0, {"account_id": ar[0], "name": "p0 line",
+                                 "debit": 50.0}),
+                         (0, 0, {"account_id": inc[0], "name": "p0 line",
+                                 "credit": 50.0})]})
+        try:
+            lines = self.Line.search([("move_id", "=", mv)])
+            self.assertEqual(len(lines), 2)
+        finally:
+            self._force_delete_move(mv)
+        Rec = registry.get("contract.recurring")
+        Prod = registry.get("product.product").search([], limit=1)
+        self.assertTrue(Prod)
+        rec = Rec.create({"name": "__p0_rec__", "partner_id": self.partner,
+                          "product_id": Prod[0], "qty": 2, "price": 30.0,
+                          "interval": "month"})
+        inv = None
+        try:
+            inv = Rec.action_generate(rec)
+            self.assertTrue(inv)
+            lines = self.Line.search([("move_id", "=", inv)])
+            self.assertEqual(len(lines), 2)
+            total_debit = sum(l["debit"] for l in self.Line.read(lines, load=False))
+            self.assertEqual(round(total_debit, 2), 60.0)
+        finally:
+            if inv:
+                self._force_delete_move(inv)
+            Rec.unlink([rec])
+
+
 if __name__ == "__main__":
     unittest.main()

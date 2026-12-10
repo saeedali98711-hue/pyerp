@@ -998,7 +998,9 @@ async function openList(menu) {
     let dom = domain.slice();
     if (term) {
       const nameField = fields.name ? "name" : Object.keys(fields)[0];
-      dom = [["|", [nameField, "ilike", term], ["ref", "ilike", term]]].concat(dom);
+      const arms = [[nameField, "ilike", term]];
+      if (fields.ref) arms.push(["ref", "ilike", term]);
+      dom = [(arms.length > 1 ? ["|", arms[0], arms[1]] : arms[0])].concat(dom);
     }
     lastDom = dom;
     // Store domain and sort on menu for saving filters

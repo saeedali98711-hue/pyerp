@@ -6,6 +6,7 @@ import datetime
 import json
 import secrets
 import time
+from . import db
 from .orm import registry
 
 # token -> {"user_id", "login", "exp"}
@@ -293,7 +294,18 @@ def _restrict_ids(model, ids, session):
 
 
 def call_kw(model, method, args, kwargs, session=None):
-    """Dispatch a call to a model method (generic or custom)."""
+    """Dispatch a call to a model method (generic or custom).
+
+    Mutating calls run inside a DB transaction: all-or-nothing.
+    """
+    if method in ("read", "search", "search_count", "fields_get",
+                  "display_for", "name_search"):
+        return _call_kw_inner(model, method, args, kwargs, session)
+    with db.transaction():
+        return _call_kw_inner(model, method, args, kwargs, session)
+
+
+def _call_kw_inner(model, method, args, kwargs, session=None):
     cls = _get_model(model)
     kwargs = kwargs or {}
     if not _can(session, model, method):
@@ -319,6 +331,7 @@ def call_kw(model, method, args, kwargs, session=None):
                     for r in recs]
         for r in recs:
             r.pop("password", None)
+            r.pop("totp_secret", None)
         return _hide_fields(session, model, recs)
     if method == "search":
         domain = _scope_domain(model, args[0] if args else [], session)
@@ -359,6 +372,7 @@ def call_kw(model, method, args, kwargs, session=None):
         out = cls.fields_get()
         if not _is_admin(session):
             out.pop("password", None)
+            out.pop("totp_secret", None)
         _FIELDS_CACHE[model] = out
         return out
     if method == "display_for":
@@ -453,7 +467,8 @@ def dispatch(payload):
                 raise ApiError("Authentication required", 401)
             if not _can(session, params.get("model"), "create"):
                 raise ApiError("لا تملك صلاحية الاستيراد على هذا النموذج", 403)
-            result = _import_csv(params.get("model"), params.get("csv", ""))
+            with db.transaction():
+                result = _import_csv(params.get("model"), params.get("csv", ""))
             _audit(session, "import", params.get("model"), None)
         elif method == "ping":
             result = {"status": "ok"}
@@ -475,7 +490,7 @@ def dispatch(payload):
         elif method == "global_search":
             if session is None:
                 raise ApiError("Authentication required", 401)
-            result = _global_search(params.get("query", ""), params.get("limit", 5))
+            result = _global_search(params.get("query", ""), params.get("limit", 5), session)
         elif method == "filters_list":
             if session is None:
                 raise ApiError("Authentication required", 401)
@@ -562,7 +577,6 @@ def dispatch(payload):
                 raise ApiError("Authentication required", 401)
             if not _can(session, params.get("model"), "read"):
                 raise ApiError("لا تملك صلاحية القراءة على هذا النموذج", 403)
-            from .orm import registry
             result = registry.get("report.consolidated").compute(
                 params.get("model"), params.get("field", "amount_total"))
         elif method in ("export_csv", "export_xlsx"):
@@ -587,7 +601,48 @@ def dispatch(payload):
         return _error(req_id, str(e), 500)
 
 
-def _global_search(query, limit=5):
+def _safe_report_name(expr, record):
+    """Evaluate a print_report_name expression without eval().
+
+    Whitelist only: string/number constants, `object` field access
+    (object.name, object['name']), '+' and '%' string composition,
+    tuples and str(). Anything else returns None (fallback filename).
+    """
+    import ast
+
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (str, int, float)):
+            return node.value
+        if isinstance(node, ast.Name) and node.id == "object":
+            return record
+        if isinstance(node, ast.Attribute):
+            base = ev(node.value)
+            if isinstance(base, dict) and node.attr in base:
+                return base[node.attr]
+            raise ValueError("field not allowed")
+        if isinstance(node, ast.Subscript):
+            base = ev(node.value)
+            return base[ev(node.slice)]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+            left, right = ev(node.left), ev(node.right)
+            return left + right if isinstance(node.op, ast.Add) else left % right
+        if isinstance(node, ast.Tuple):
+            return tuple(ev(e) for e in node.elts)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                and node.func.id == "str" and len(node.args) == 1 and not node.keywords:
+            return str(ev(node.args[0]))
+        raise ValueError("expression not allowed")
+
+    try:
+        val = ev(ast.parse(str(expr), mode="eval"))
+    except Exception:
+        return None
+    return str(val) if val is not None else None
+
+
+def _global_search(query, limit=5, session=None):
     """Global search across all models - returns grouped results."""
     if not query or len(query) < 2:
         return {"models": []}
@@ -610,6 +665,8 @@ def _global_search(query, limit=5):
         cls = registry.get(model_name)
         if not cls:
             continue
+        if not _can(session, model_name, "read"):
+            continue
         # Build domain: OR on all fields
         domain = []
         for f in fields:
@@ -617,6 +674,10 @@ def _global_search(query, limit=5):
                 domain = [["|"] + domain + [[f, "ilike", query]]] if domain else [[f, "ilike", query]]
         if not domain:
             continue
+        domain = _scope_domain(model_name, domain, session)
+        allowed = _allowed_ids(model_name, domain, session)
+        if allowed is not None:
+            domain = list(domain) + [("id", "in", list(allowed))]
         try:
             ids = cls.search(domain, limit=limit)
             if not ids:
@@ -879,11 +940,10 @@ def _report_render(report_name: str, ids: list, session):
         import base64
         filename = report_name.replace(".", "_") + ".pdf"
         if report.get("print_report_name"):
-            # Evaluate print_report_name expression (simplified)
-            try:
-                filename = eval(report["print_report_name"], {"object": records[0]}) + ".pdf"
-            except Exception:
-                pass
+            safe_name = _safe_report_name(report["print_report_name"],
+                                          records[0] if records else {})
+            if safe_name:
+                filename = safe_name + ".pdf"
         return {
             "content": base64.b64encode(pdf_bytes).decode("ascii"),
             "filename": filename,
