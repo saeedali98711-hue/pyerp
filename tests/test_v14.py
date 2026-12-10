@@ -182,6 +182,13 @@ class SecurityAccountingTest(unittest.TestCase):
             self.User.unlink([uid])
             self.Group.unlink([gid])
 
+    def test_scalar_read_ids_normalized(self):
+        # openForm() sends a bare int id: rpc(model, "read", [id])
+        admin = {"user_id": 1, "login": "admin"}
+        rows = api.call_kw("res.partner", "read", [self.partner], {}, admin)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["id"], self.partner)
+
     def test_reports_posted_only(self):
         cash = self._acc("9100", "sec cash")
         rev = self._acc("9200", "sec rev", "income")
