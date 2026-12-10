@@ -286,11 +286,14 @@ class StockPicking(BaseModel):
     @classmethod
     def action_done(cls, oid):
         """Apply moves: adjust stock quants (by lot) and product qty (AVCO)."""
+        picking = cls.read(oid, load=False)[0]
         moves = registry.get("stock.move").search([("picking_id", "=", oid)])
         for mid in moves:
             mv = registry.get("stock.move").read(mid, load=False)[0]
             registry.get("stock.move").write(mid, {"state": "done"})
             price = mv["price_unit"] or 0.0
+            if picking.get("picking_type") != "incoming":
+                _release_reserved(mv["product_id"], mv["product_uom_qty"] or 0.0)
             _adjust_quant(mv["product_id"], mv["product_lot_id"],
                           mv["location_id"], -mv["product_uom_qty"], price, mv["name"])
             _adjust_quant(mv["product_id"], mv["product_lot_id"],
@@ -333,6 +336,11 @@ class StockPicking(BaseModel):
 
     @classmethod
     def action_cancel(cls, oid):
+        picking = cls.read(oid, load=False)[0]
+        if picking.get("state") != "done" and picking.get("picking_type") != "incoming":
+            for mid in registry.get("stock.move").search([("picking_id", "=", oid)]):
+                mv = registry.get("stock.move").read(mid, load=False)[0]
+                _release_reserved(mv["product_id"], mv["product_uom_qty"] or 0.0)
         cls.write(oid, {"state": "cancel"})
         return True
 
@@ -484,6 +492,32 @@ def _fifo_issue(product_id, qty):
             L.write(lid, {"quantity": left})
         need -= take
     return abs(qty) - need, total
+
+
+def _release_reserved(product_id, qty):
+    """Release FEFO reservations for a product (used on done/cancel)."""
+    need = qty or 0.0
+    if need <= 0 or not product_id:
+        return
+    Quant = registry.get("stock.quant")
+    internal = _internal_location_ids()
+    cands = []
+    for q in Quant.search([("product_id", "=", product_id),
+                           ("location_id", "in", internal)]):
+        qr = Quant.read(q, load=False)[0]
+        if (qr["reserved"] or 0) > 0:
+            exp = ""
+            if qr["product_lot_id"]:
+                exp = registry.get("stock.lot").read(
+                    qr["product_lot_id"], load=False)[0]["expiration_date"] or "9999"
+            cands.append((exp, q, qr["reserved"] or 0))
+    cands.sort(key=lambda x: x[0])  # FEFO, mirrors action_reserve
+    for _exp, q, reserved in cands:
+        if need <= 0:
+            break
+        take = min(reserved, need)
+        Quant.write(q, {"reserved": round(reserved - take, 4)})
+        need -= take
 
 
 def _adjust_quant(product_id, lot_id, location_id, delta, price=0.0, reference=""):

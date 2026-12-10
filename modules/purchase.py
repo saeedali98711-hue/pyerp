@@ -53,9 +53,11 @@ class PurchaseOrderLine(BaseModel):
     name = f.Char(string="الوصف")
     product_qty = f.Float(string="الكمية", default=1.0)
     qty_received = f.Float(string="المستلم", default=0.0)
+    qty_billed = f.Float(string="المفوتر", default=0.0)
     price_unit = f.Float(string="سعر الوحدة", default=0.0)
     discount = f.Float(string="الخصم (%)", default=0.0)
     tax_id = f.Many2one("account.tax", string="الضريبة")
+    tax_ids = f.Many2many("account.tax", string="الضرائب")
     price_subtotal = f.Float(string="المجموع الفرعي", default=0.0)
     price_tax = f.Float(string="الضريبة", default=0.0)
     price_total = f.Float(string="الإجمالي", default=0.0)
@@ -115,16 +117,16 @@ class PurchaseOrder(BaseModel):
 
     @classmethod
     def _recompute(cls, oid):
+        order = cls.read(oid, load=False)[0]
         lines = registry.get("purchase.order.line").search(
             [("order_id", "=", oid)], order="id")
         untaxed = tax = 0.0
         for lid in lines:
             ln = registry.get("purchase.order.line").read(lid, load=False)[0]
             sub = ln["price_unit"] * ln["product_qty"] * (1 - (ln["discount"] or 0) / 100.0)
-            tx = 0.0
-            if ln["tax_id"]:
-                t = registry.get("account.tax").read(ln["tax_id"], load=False)[0]
-                tx = sub * (t["amount"] or 0) / 100.0
+            from modules.account import line_tax_amounts
+            _tids = ln.get("tax_ids") or ([ln["tax_id"]] if ln.get("tax_id") else [])
+            tx = sum(a for _i, _r, a in line_tax_amounts(order["partner_id"], _tids, sub))
             registry.get("purchase.order.line").write(lid, {
                 "price_subtotal": round(sub, 2),
                 "price_tax": round(tx, 2),
@@ -236,42 +238,159 @@ class PurchaseOrder(BaseModel):
                 a.create({"code": code, "name": name})
 
     @classmethod
-    def action_create_bill(cls, oid):
+    def _normalized_qtys(cls, line_qtys):
+        wanted = {}
+        for k, v in (line_qtys or {}).items():
+            try:
+                wanted[int(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+        return wanted
+
+    @classmethod
+    def action_create_bill(cls, oid, line_qtys=None):
+        """Create a vendor bill for received-but-unbilled quantities (3-way match).
+
+        Only qty_received - qty_billed can be billed, optionally per line via
+        line_qtys {line_id: qty} (capped at the received remainder). Repeated
+        calls create additional partial bills; the order closes when every
+        line is fully received and billed.
+        """
         order = cls.read(oid)[0]
         if order["state"] not in ("purchase", "done"):
             raise ValueError("Order must be confirmed first")
-        if order["invoice_id"]:
-            return order["invoice_id"]
         cls._ensure_infra()
+        wanted = cls._normalized_qtys(line_qtys)
+        to_bill = []
+        for lid in registry.get("purchase.order.line").search([("order_id", "=", oid)]):
+            ln = registry.get("purchase.order.line").read(lid, load=False)[0]
+            remaining = (ln["qty_received"] or 0.0) - (ln["qty_billed"] or 0.0)
+            q = min(wanted.get(lid, remaining), remaining)
+            if q > 0:
+                to_bill.append((ln, q))
+        if not to_bill:
+            raise ValueError("لا توجد كميات مستلمة غير مفوترة")
         AccMove = registry.get("account.move")
         AccMoveLine = registry.get("account.move.line")
         journal = registry.get("account.journal").search(
             [("type", "=", "purchase")], limit=1)
+        from modules.account import company_account_id as _cac, line_tax_amounts as _lta
+        _ap = _cac(order.get("company_id"), "payable_account_id", "2000")
+        _exp = _cac(order.get("company_id"), "expense_account_id", "6000")
+        _tax = _cac(order.get("company_id"), "tax_account_id", "2100")
+        if _exp:
+            _FP = registry.get("account.fiscal.position")
+            if _FP:
+                _mapped = _FP.map_account_for_partner(order["partner_id"], _exp)
+                _exp = _mapped or _exp
+        total = 0.0
+        for ln, q in to_bill:
+            sub = ln["price_unit"] * q * (1 - (ln["discount"] or 0) / 100.0)
+            _tids = ln.get("tax_ids") or ([ln["tax_id"]] if ln.get("tax_id") else [])
+            total += sub + sum(a for _i, _r, a in _lta(order["partner_id"], _tids, sub))
         bill_id = AccMove.create({
             "name": cls._next_name().replace("P", "BILL"),
             "journal_id": journal[0] if journal else None,
             "partner_id": order["partner_id"],
             "date": datetime.date.today().isoformat(),
-            "ref": order["name"], "state": "posted",
-            "amount_total": order["amount_total"],
+            "ref": order["name"], "state": "posted", "move_type": "in_invoice",
         })
-        ap = registry.get("account.account").search([("code", "=", "2000")], limit=1)
-        exp = registry.get("account.account").search([("code", "=", "6000")], limit=1)
-        tax_acc = registry.get("account.account").search([("code", "=", "2100")], limit=1)
-        for lid in registry.get("purchase.order.line").search([("order_id", "=", oid)]):
-            ln = registry.get("purchase.order.line").read(lid, load=False)[0]
-            if exp:
-                AccMoveLine.create({"move_id": bill_id, "account_id": exp[0],
+        for ln, q in to_bill:
+            sub = ln["price_unit"] * q * (1 - (ln["discount"] or 0) / 100.0)
+            _tids = ln.get("tax_ids") or ([ln["tax_id"]] if ln.get("tax_id") else [])
+            if _exp:
+                AccMoveLine.create({"move_id": bill_id, "account_id": _exp,
                     "partner_id": order["partner_id"], "name": ln["name"] or "بضاعة",
-                    "debit": ln["price_subtotal"]})
-            if ln["price_tax"] and tax_acc:
-                AccMoveLine.create({"move_id": bill_id, "account_id": tax_acc[0],
-                    "partner_id": order["partner_id"], "name": "ضريبة",
-                    "debit": ln["price_tax"]})
-        if ap:
-            AccMoveLine.create({"move_id": bill_id, "account_id": ap[0],
-                "partner_id": order["partner_id"], "name": "فاتورة",
-                "credit": order["amount_total"]})
-        cls.write(oid, {"invoice_id": bill_id, "state": "done"})
+                    "debit": round(sub, 2)})
+            for _tid, _trec, _tamt in _lta(order["partner_id"], _tids, sub):
+                _tacc = _trec.get("account_id") or _tax
+                if _tamt and _tacc:
+                    AccMoveLine.create({"move_id": bill_id, "account_id": _tacc,
+                        "partner_id": order["partner_id"], "name": "ضريبة",
+                        "debit": _tamt})
+            registry.get("purchase.order.line").write(
+                ln["id"], {"qty_billed": round((ln["qty_billed"] or 0) + q, 4)})
+        if _ap:
+            AccMoveLine.create({"move_id": bill_id, "account_id": _ap,
+                "partner_id": order["partner_id"], "name": "فاتورة مورد",
+                "credit": round(total, 2)})
+        fully = all(
+            (lambda r: (r["qty_billed"] or 0) >= (r["product_qty"] or 0)
+             and (r["qty_received"] or 0) >= (r["product_qty"] or 0))(
+                registry.get("purchase.order.line").read(l, load=False)[0])
+            for l in registry.get("purchase.order.line").search([("order_id", "=", oid)]))
+        cls.write(oid, {"invoice_id": bill_id, "state": "done" if fully else order["state"]})
         registry.get("res.partner").update_stats(order["partner_id"])
         return bill_id
+
+    @classmethod
+    def action_create_credit_note(cls, oid, line_qtys=None):
+        """Create a posted in_refund mirroring billed quantities (full or partial).
+
+        Quantities are capped at qty_billed and qty_billed is decremented so
+        the goods can be re-billed.
+        """
+        order = cls.read(oid)[0]
+        if not order["invoice_id"]:
+            raise ValueError("لا توجد فاتورة مورد لإصدار إشعار دائن عليها")
+        AccMove = registry.get("account.move")
+        orig = AccMove.read(order["invoice_id"], load=False)[0]
+        if orig.get("state") != "posted" or orig.get("move_type") != "in_invoice":
+            raise ValueError("يمكن إنشاء إشعار دائن من فاتورة مورد مرحّلة فقط")
+        cls._ensure_infra()
+        wanted = cls._normalized_qtys(line_qtys)
+        to_refund = []
+        for lid in registry.get("purchase.order.line").search([("order_id", "=", oid)]):
+            ln = registry.get("purchase.order.line").read(lid, load=False)[0]
+            billed = ln["qty_billed"] or 0.0
+            q = min(wanted.get(lid, billed), billed)
+            if q > 0:
+                to_refund.append((ln, q))
+        if not to_refund:
+            raise ValueError("لا توجد كميات مفوترة لإصدار إشعار دائن بها")
+        from modules.account import company_account_id as _cac, line_tax_amounts as _lta
+        _ap = _cac(order.get("company_id"), "payable_account_id", "2000")
+        _exp = _cac(order.get("company_id"), "expense_account_id", "6000")
+        _tax = _cac(order.get("company_id"), "tax_account_id", "2100")
+        if _exp:
+            _FP = registry.get("account.fiscal.position")
+            if _FP:
+                _mapped = _FP.map_account_for_partner(order["partner_id"], _exp)
+                _exp = _mapped or _exp
+        total = 0.0
+        for ln, q in to_refund:
+            sub = ln["price_unit"] * q * (1 - (ln["discount"] or 0) / 100.0)
+            _tids = ln.get("tax_ids") or ([ln["tax_id"]] if ln.get("tax_id") else [])
+            total += sub + sum(a for _i, _r, a in _lta(order["partner_id"], _tids, sub))
+        AccMoveLine = registry.get("account.move.line")
+        note_id = AccMove.create({
+            "name": cls._next_name().replace("P", "RBILL"),
+            "journal_id": orig["journal_id"],
+            "partner_id": order["partner_id"],
+            "date": datetime.date.today().isoformat(),
+            "ref": orig.get("name"), "state": "posted", "move_type": "in_refund",
+            "reversed_entry_id": order["invoice_id"],
+        })
+        for ln, q in to_refund:
+            sub = ln["price_unit"] * q * (1 - (ln["discount"] or 0) / 100.0)
+            _tids = ln.get("tax_ids") or ([ln["tax_id"]] if ln.get("tax_id") else [])
+            if _exp:
+                AccMoveLine.create({"move_id": note_id, "account_id": _exp,
+                    "partner_id": order["partner_id"], "name": ln["name"] or "مرتجع",
+                    "credit": round(sub, 2)})
+            for _tid, _trec, _tamt in _lta(order["partner_id"], _tids, sub):
+                _tacc = _trec.get("account_id") or _tax
+                if _tamt and _tacc:
+                    AccMoveLine.create({"move_id": note_id, "account_id": _tacc,
+                        "partner_id": order["partner_id"], "name": "ضريبة مرتجع",
+                        "credit": _tamt})
+            registry.get("purchase.order.line").write(
+                ln["id"], {"qty_billed": round((ln["qty_billed"] or 0) - q, 4)})
+        if _ap:
+            AccMoveLine.create({"move_id": note_id, "account_id": _ap,
+                "partner_id": order["partner_id"], "name": "إشعار دائن مورد",
+                "debit": round(total, 2)})
+        if order["state"] == "done":
+            cls.write(oid, {"state": "purchase"})
+        registry.get("res.partner").update_stats(order["partner_id"])
+        return note_id

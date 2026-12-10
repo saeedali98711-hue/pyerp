@@ -155,20 +155,30 @@ class CostAnalysis(BaseModel):
         if total <= 0:
             raise ValueError("لا توجد تكلفة لترحيلها")
         journal = registry.get("account.journal").search([("type", "=", "general")], limit=1)
-        inv = registry.get("account.account").search([("code", "=", "1500")], limit=1)
-        wip = registry.get("account.account").search([("code", "=", "5000")], limit=1)
+        from modules.account import company_account_id as _cac
+        _company = mo.get("company_id") if isinstance(mo, dict) else None
+        inv = _cac(_company, "stock_account_id", "1500")
+        wip = _cac(_company, "production_account_id", "5000")
+        if not inv:
+            inv_list = registry.get("account.account").search([("code", "=", "1500")], limit=1)
+            inv = inv_list[0] if inv_list else None
+        if not wip:
+            wip_list = registry.get("account.account").search([("code", "=", "5000")], limit=1)
+            wip = wip_list[0] if wip_list else None
+        if not inv or not wip:
+            raise ValueError("حسابات المخزون أو تكلفة الإنتاج غير موجودة في شجرة الحسابات")
         mv = registry.get("account.move").create({
             "name": f"MFG/{registry.get('account.move').search_count([]) + 1:05d}",
             "journal_id": journal[0] if journal else None,
             "date": datetime.date.today().isoformat(),
-            "ref": mo["name"], "state": "posted", "amount_total": round(total, 2),
+            "ref": mo["name"], "state": "posted", "move_type": "entry",
         })
-        if inv:
-            registry.get("account.move.line").create({"move_id": mv, "account_id": inv[0],
-                "name": "مخزون تام", "debit": round(total, 2)})
-        if wip:
-            registry.get("account.move.line").create({"move_id": mv, "account_id": wip[0],
-                "name": "تكلفة إنتاج", "credit": round(total, 2)})
+        registry.get("account.move.line").create({"move_id": mv, "account_id": inv,
+            "name": "مخزون تام", "debit": round(total, 2)})
+        registry.get("account.move.line").create({"move_id": mv, "account_id": wip,
+            "name": "تكلفة إنتاج", "credit": round(total, 2)})
+        if mo.get("partner_id"):
+            registry.get("res.partner").update_stats(mo["partner_id"])
         return mv
 
     @classmethod

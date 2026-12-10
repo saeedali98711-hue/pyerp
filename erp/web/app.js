@@ -117,6 +117,7 @@ const APPS = [
     { title: "📊 التدفق النقدي", report: "cash_flow" },
     { title: "📊 لوحة المؤشرات", report: "dashboard" },
     { title: "📊 أعمار الديون", report: "aging" },
+    { title: "📊 أعمار ديون الموردين", report: "aging_payables" },
     { title: "🏢 أداء الفروع", report: "branches" },
   ]},
   { id: "pos", title: "نقطة البيع", icon: "🧾", menus: [
@@ -796,6 +797,7 @@ async function openReport(menu) {
     else if (menu.report === "profit_loss") rows = await rpc("account.report", "profit_loss");
     else if (menu.report === "balance_sheet") rows = await rpc("account.report", "balance_sheet");
     else if (menu.report === "aging") rows = await rpc("account.report", "aging", [30]);
+    else if (menu.report === "aging_payables") rows = await rpc("account.report", "aging_payables", [30]);
     else if (menu.report === "general_ledger") rows = await rpc("account.report", "general_ledger");
     else if (menu.report === "cash_flow") rows = await rpc("account.report", "cash_flow");
     else if (menu.report === "dashboard") return openDashboard();
@@ -1493,6 +1495,9 @@ async function openForm(model, id, menu) {
   if (hasMethod(model, "action_create_invoice")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_invoice", menu) }, "إنشاء فاتورة"));
   if (hasMethod(model, "action_create_delivery")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_delivery", menu) }, "إنشاء شحن"));
   if (hasMethod(model, "action_register_payment")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_register_payment", menu) }, "تسجيل دفعة"));
+  if (hasMethod(model, "action_create_credit_note")) foot.appendChild(el("button", { class: "btn danger", onclick: () => callAction("action_create_credit_note", menu) }, "إشعار دائن"));
+  if (hasMethod(model, "action_reverse")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_reverse", menu) }, "قيد عكسي"));
+  if (hasMethod(model, "action_zatca_submit")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_zatca_submit", menu) }, "ZATCA QR"));
   if (hasMethod(model, "action_refund")) foot.appendChild(el("button", { class: "btn danger", onclick: () => callAction("action_refund", menu) }, "مرتجع"));
   if (hasMethod(model, "action_close")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_close", menu) }, "إغلاق الجلسة"));
   if (hasMethod(model, "update_stats")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("update_stats", menu) }, "تحديث الرصيد"));
@@ -2273,8 +2278,8 @@ async function doUnlink(id, menu) {
 }
 
 const CUSTOM_METHODS = {
-  "sale.order": ["action_confirm","action_create_delivery","action_create_invoice","action_register_payment"],
-  "purchase.order": ["action_confirm","action_create_receipt","action_create_bill"],
+  "sale.order": ["action_confirm","action_create_delivery","action_create_invoice","action_register_payment","action_create_credit_note"],
+  "purchase.order": ["action_confirm","action_create_receipt","action_create_bill","action_create_credit_note"],
   "stock.picking": ["action_confirm","action_reserve","action_done"],
   "stock.inventory": ["action_start","action_validate"],
   "stock.reordering.rule": ["action_order"],
@@ -2293,7 +2298,7 @@ const CUSTOM_METHODS = {
   "hr.payslip": ["action_done"],
   "pos.order": ["action_pay","action_done","action_refund"],
   "pos.session": ["action_close"],
-  "account.move": ["action_post"],
+  "account.move": ["action_post","action_reverse","action_create_credit_note","action_zatca","action_zatca_submit"],
   "account.bank.statement": ["action_open","action_done"],
   "res.partner": ["update_stats"],
 };

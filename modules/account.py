@@ -14,6 +14,46 @@ manifest = {
 }
 
 
+def _resolve_company(company_id=None):
+    Comp = registry.get("res.company")
+    if Comp is None:
+        return {}
+    if company_id:
+        recs = Comp.read([company_id], load=False)
+        if recs:
+            return recs[0]
+    c = Comp.search([], limit=1)
+    return Comp.read(c[0], load=False)[0] if c else {}
+
+
+def account_id_by_code(code):
+    Acc = registry.get("account.account")
+    if Acc is None or not code:
+        return None
+    found = Acc.search([("code", "=", code)], limit=1)
+    return found[0] if found else None
+
+
+def company_account_id(company_id, field_name, fallback_code):
+    """Configured company account for a purpose, else the seed-code account."""
+    comp = _resolve_company(company_id)
+    if field_name and comp.get(field_name):
+        return comp[field_name]
+    return account_id_by_code(fallback_code)
+
+
+def cash_account_ids():
+    """Accounts of cash/bank journals (their configured account_id), if any."""
+    Journal = registry.get("account.journal")
+    out = []
+    if Journal is not None:
+        for jid in Journal.search([("type", "in", ["cash", "bank"])]):
+            jr = Journal.read([jid], load=False)
+            if jr and jr[0].get("account_id") and jr[0]["account_id"] not in out:
+                out.append(jr[0]["account_id"])
+    return out
+
+
 class AccountAccount(BaseModel):
     _name = "account.account"
     _description = "الحساب"
@@ -39,9 +79,10 @@ class AccountJournal(BaseModel):
     type = f.Selection(
         [("sale", "مبيعات"), ("purchase", "مشتريات"),
          ("cash", "نقدية"), ("bank", "بنك"),
-         ("general", "عامة")],
+          ("general", "عامة")],
         string="النوع", default="general")
     active = f.Boolean(string="نشط", default=True)
+    account_id = f.Many2one("account.account", string="الحساب الافتراضي")
     _order = "code"
 
 
@@ -50,6 +91,7 @@ class AccountTax(BaseModel):
     _description = "الضريبة"
     name = f.Char(string="الاسم", required=True)
     amount = f.Float(string="النسبة (%)", default=0.0)
+    account_id = f.Many2one("account.account", string="حساب الضريبة")
     type = f.Selection(
         [("percent", "نسبة مئوية"), ("fixed", "مبلغ ثابت")],
         string="النوع", default="percent")
@@ -125,7 +167,15 @@ class AccountMove(BaseModel):
     state = f.Selection(
         [("draft", "مسودة"), ("posted", "مُرحّل")],
         string="الحالة", default="draft")
-    amount_total = f.Float(string="الإجمالي", default=0.0)
+    move_type = f.Selection(
+        [("out_invoice", "فاتورة عميل"), ("out_refund", "إشعار دائن عميل"),
+         ("in_invoice", "فاتورة مورد"), ("in_refund", "إشعار دائن مورد"),
+         ("entry", "قيد يومية")],
+        string="نوع المستند", default="entry")
+    reversed_entry_id = f.Many2one("account.move", string="المستند الأصلي")
+    amount_total = f.Float(string="الإجمالي", compute="_compute_amount_total")
+    amount_total_signed = f.Float(string="الإجمالي (بإشارة)", compute="_compute_amount_signed")
+    amount_residual = f.Float(string="المتبقي", compute="_compute_amount_residual")
     zatca_qr = f.Char(string="ZATCA QR")
     zatca_status = f.Selection([("draft", "مسودة"), ("submitted", "مُعتمد")],
                                string="ZATCA", default="draft")
@@ -140,6 +190,77 @@ class AccountMove(BaseModel):
             return found[0]
         return j.create({"name": "عامة", "code": "GEN", "type": "general"})
 
+    # ----- computed totals (always derived from lines) -----
+    @classmethod
+    def _lines_of(cls, rec):
+        if not rec.get("id"):
+            return []
+        Line = registry.get("account.move.line")
+        return Line.read(Line.search([("move_id", "=", rec["id"])]), load=False)
+
+    @classmethod
+    def _compute_amount_total(cls, rec):
+        return round(sum((ln.get("debit") or 0) for ln in cls._lines_of(rec)), 2)
+
+    @classmethod
+    def _is_refund(cls, move_type):
+        return move_type in ("out_refund", "in_refund")
+
+    @classmethod
+    def _compute_amount_signed(cls, rec):
+        total = rec.get("amount_total")
+        if total is None:
+            total = cls._compute_amount_total(rec)
+        return round(-total if cls._is_refund(rec.get("move_type")) else total, 2)
+
+    @classmethod
+    def _allocated_abs(cls, move_id):
+        Alloc = registry.get("account.payment.allocation")
+        Pay = registry.get("account.payment")
+        if Alloc is None or Pay is None:
+            return 0.0
+        total = 0.0
+        posted = {}
+        for aid in Alloc.search([("move_id", "=", move_id)]):
+            a = Alloc.read(aid, load=False)[0]
+            pid = a.get("payment_id")
+            if pid not in posted:
+                pr = Pay.read([pid], load=False) if pid else []
+                posted[pid] = bool(pr) and pr[0].get("state") == "posted"
+            if posted.get(pid):
+                total += a.get("amount") or 0
+        return round(total, 2)
+
+    @classmethod
+    def _compute_amount_residual(cls, rec):
+        if rec.get("move_type") not in ("out_invoice", "out_refund",
+                                        "in_invoice", "in_refund"):
+            return 0.0
+        total = rec.get("amount_total")
+        if total is None:
+            total = cls._compute_amount_total(rec)
+        if rec.get("state") != "posted":
+            return round(-total if cls._is_refund(rec.get("move_type")) else total, 2)
+        resid = round(max(total - cls._allocated_abs(rec["id"]), 0.0), 2)
+        return -resid if cls._is_refund(rec.get("move_type")) else resid
+
+    @classmethod
+    def _backfill_move_types(cls):
+        """Infer move_type from journal type for pre-existing entry moves."""
+        Journal = registry.get("account.journal")
+        for mid in cls.search([("move_type", "=", "entry")]):
+            mv = cls.read(mid, load=False)[0]
+            if not mv.get("journal_id"):
+                continue
+            j = Journal.read([mv["journal_id"]], load=False)
+            if not j:
+                continue
+            jt = j[0].get("type")
+            if jt == "sale":
+                super().write(mid, {"move_type": "out_invoice"})
+            elif jt == "purchase":
+                super().write(mid, {"move_type": "in_invoice"})
+
     @classmethod
     def create(cls, vals):
         vals = dict(vals)
@@ -147,6 +268,15 @@ class AccountMove(BaseModel):
             vals["journal_id"] = cls._ensure_journal()
         if not vals.get("name"):
             vals["name"] = cls._next_ref("INV/")
+        if not vals.get("move_type"):
+            vals["move_type"] = "entry"
+            j = registry.get("account.journal").read(
+                [vals["journal_id"]], load=False) if vals.get("journal_id") else []
+            if j:
+                if j[0].get("type") == "sale":
+                    vals["move_type"] = "out_invoice"
+                elif j[0].get("type") == "purchase":
+                    vals["move_type"] = "in_invoice"
         return super().create(vals)
 
     @classmethod
@@ -182,12 +312,61 @@ class AccountMove(BaseModel):
         return buf.getvalue()
 
     @classmethod
+    def _zatca_tlv(cls, tag, value):
+        data = str(value).encode("utf-8")
+        return bytes([tag, len(data)]) + data
+
+    @classmethod
+    def zatca_decode(cls, qr_b64):
+        """Decode a ZATCA TLV QR payload into {tag: value} (phase-1 tags)."""
+        import base64
+        raw = base64.b64decode(qr_b64 or "")
+        out = {}
+        i = 0
+        while i + 1 < len(raw):
+            tag, length = raw[i], raw[i + 1]
+            out[tag] = raw[i + 2:i + 2 + length].decode("utf-8", errors="replace")
+            i += 2 + length
+        return out
+
+    @classmethod
     def action_zatca(cls, oid):
+        """Generate the ZATCA phase-1 QR (TLV tags 1-5, Base64)."""
         import base64
         r = cls.read(oid, load=False)[0]
-        payload = "1|{}|{}|{}|0".format(r.get("name") or "", r.get("date") or "",
-                                         r.get("amount_total") or 0)
-        super().write(oid, {"zatca_qr": base64.b64encode(payload.encode("utf-8")).decode("ascii")})
+        company = _resolve_company(r.get("company_id"))
+        seller_name = company.get("name") or ""
+        seller_vat = company.get("vat") or ""
+        if not seller_name and r.get("partner_id"):
+            pr = registry.get("res.partner").read(r["partner_id"], load=False)
+            seller_name = pr[0].get("name") or "" if pr else ""
+        total = round(r.get("amount_total") or cls._compute_amount_total(r), 2)
+        tax_acc_ids = set()
+        Tax = registry.get("account.tax")
+        if Tax is not None:
+            for tid in Tax.search([]):
+                tr = Tax.read(tid, load=False)[0]
+                if tr.get("account_id"):
+                    tax_acc_ids.add(tr["account_id"])
+        if company.get("tax_account_id"):
+            tax_acc_ids.add(company["tax_account_id"])
+        _fb_tax = company_account_id(r.get("company_id"), "tax_account_id", "2100")
+        if _fb_tax:
+            tax_acc_ids.add(_fb_tax)
+        vat = 0.0
+        for ln in cls._lines_of(r):
+            if ln.get("account_id") in tax_acc_ids:
+                vat += (ln.get("debit") or 0) + (ln.get("credit") or 0)
+        date_part = r.get("date") or datetime.date.today().isoformat()
+        ts = date_part + "T" + datetime.datetime.now().strftime("%H:%M:%SZ")
+        payload = b"".join([
+            cls._zatca_tlv(1, seller_name),
+            cls._zatca_tlv(2, seller_vat),
+            cls._zatca_tlv(3, ts),
+            cls._zatca_tlv(4, f"{total:.2f}"),
+            cls._zatca_tlv(5, f"{round(vat, 2):.2f}"),
+        ])
+        super().write(oid, {"zatca_qr": base64.b64encode(payload).decode("ascii")})
         return True
 
     @classmethod
@@ -242,6 +421,9 @@ class AccountMove(BaseModel):
         if orig.get("state") != "posted":
             raise ValueError("يمكن عكس القيود المرحّلة فقط")
         Line = registry.get("account.move.line")
+        rev_type = {"out_invoice": "out_refund", "in_invoice": "in_refund",
+                    "out_refund": "out_invoice", "in_refund": "in_invoice"}.get(
+                        orig.get("move_type"), "entry")
         rev_id = cls.create({
             "name": cls._next_ref("REV/"),
             "journal_id": orig["journal_id"],
@@ -250,7 +432,8 @@ class AccountMove(BaseModel):
             "date": datetime.date.today().isoformat(),
             "ref": orig.get("name"),
             "state": "posted",
-            "amount_total": -(orig.get("amount_total") or 0),
+            "move_type": rev_type,
+            "reversed_entry_id": oid,
         })
         for lid in Line.search([("move_id", "=", oid)]):
             ln = Line.read(lid, load=False)[0]
@@ -263,6 +446,38 @@ class AccountMove(BaseModel):
         if orig["partner_id"]:
             registry.get("res.partner").update_stats(orig["partner_id"])
         return rev_id
+
+    @classmethod
+    def action_create_credit_note(cls, oid):
+        """Create a posted credit-note/refund move mirroring this posted move
+        with debit/credit swapped, linked via reversed_entry_id."""
+        orig = cls.read(oid, load=False)[0]
+        if orig.get("state") != "posted":
+            raise ValueError("يمكن إنشاء إشعار دائن من مستند مرحّل فقط")
+        type_map = {"out_invoice": "out_refund", "in_invoice": "in_refund",
+                    "out_refund": "out_invoice", "in_refund": "in_invoice"}
+        Line = registry.get("account.move.line")
+        new_id = cls.create({
+            "journal_id": orig["journal_id"],
+            "partner_id": orig["partner_id"],
+            "company_id": orig.get("company_id"),
+            "date": datetime.date.today().isoformat(),
+            "ref": orig.get("name"),
+            "state": "posted",
+            "move_type": type_map.get(orig.get("move_type"), "entry"),
+            "reversed_entry_id": oid,
+        })
+        for lid in Line.search([("move_id", "=", oid)]):
+            ln = Line.read(lid, load=False)[0]
+            Line.create({"move_id": new_id, "account_id": ln["account_id"],
+                         "partner_id": ln["partner_id"],
+                         "analytic_id": ln.get("analytic_id"),
+                         "name": ln["name"], "debit": ln["credit"] or 0.0,
+                         "credit": ln["debit"] or 0.0,
+                         "date_maturity": ln.get("date_maturity")})
+        if orig["partner_id"]:
+            registry.get("res.partner").update_stats(orig["partner_id"])
+        return new_id
 
 
 class AccountPayment(BaseModel):
@@ -280,7 +495,31 @@ class AccountPayment(BaseModel):
         [("draft", "مسودة"), ("posted", "مُرحّل")],
         string="الحالة", default="draft")
     move_id = f.Many2one("account.move", string="القيد المحاسبي")
+    allocation_ids = f.One2many("account.payment.allocation", "payment_id",
+                                string="تخصيصات الفواتير")
+    amount_unallocated = f.Float(string="غير المخصص", compute="_compute_unallocated")
     _order = "id desc"
+
+    @classmethod
+    def _compute_unallocated(cls, rec):
+        Alloc = registry.get("account.payment.allocation")
+        total = 0.0
+        if rec.get("id") and Alloc is not None:
+            for aid in Alloc.search([("payment_id", "=", rec["id"])]):
+                total += Alloc.read(aid, load=False)[0].get("amount") or 0
+        return round((rec.get("amount") or 0) - total, 2)
+
+    @classmethod
+    def unlink(cls, ids):
+        if isinstance(ids, int):
+            ids = [ids]
+        Alloc = registry.get("account.payment.allocation")
+        if Alloc is not None:
+            for pid in ids:
+                aids = Alloc.search([("payment_id", "=", pid)])
+                if aids:
+                    Alloc.unlink(aids)
+        return super().unlink(ids)
 
     @classmethod
     def action_post(cls, oid):
@@ -293,19 +532,45 @@ class AccountPayment(BaseModel):
         Move = registry.get("account.move")
         Line = registry.get("account.move.line")
         Acc = registry.get("account.account")
+        # validate allocations against this payment and each invoice residual
+        Alloc = registry.get("account.payment.allocation")
+        alloc_total = 0.0
+        for aid in Alloc.search([("payment_id", "=", oid)]):
+            al = Alloc.read(aid, load=False)[0]
+            amt = round(al.get("amount") or 0, 2)
+            if amt <= 0:
+                raise ValueError("مبلغ التخصيص يجب أن يكون أكبر من صفر")
+            alloc_total += amt
+            mvr = Move.read([al["move_id"]], load=False) if al.get("move_id") else []
+            if not mvr or mvr[0].get("move_type") not in (
+                    "out_invoice", "out_refund", "in_invoice", "in_refund"):
+                raise ValueError("يمكن تخصيص الدفعات للفواتير فقط")
+            resid_abs = abs(mvr[0].get("amount_residual") or 0)
+            if amt > resid_abs + 0.005:
+                raise ValueError(
+                    f"المبلغ المخصص ({amt}) أكبر من المتبقي على {mvr[0].get('name')} ({resid_abs})")
+        if alloc_total > amount + 0.005:
+            raise ValueError("مجموع التخصيصات أكبر من مبلغ الدفعة")
         journal = None
         jtype = "cash"
+        j = None
         if pay.get("journal_id"):
             j = registry.get("account.journal").read(pay["journal_id"], load=False)
             if j:
                 journal = pay["journal_id"]
                 jtype = j[0].get("type") or "cash"
-        cash_code = "1010" if jtype == "bank" else "1000"
-        cash = Acc.search([("code", "=", cash_code)], limit=1) \
-            or Acc.search([("code", "=", "1000")], limit=1)
         inbound = pay.get("payment_type") == "inbound"
-        partner_code = "1200" if inbound else "2000"
-        partner_acc = Acc.search([("code", "=", partner_code)], limit=1)
+        cash_id = None
+        if j and j[0].get("account_id"):
+            cash_id = j[0]["account_id"]
+        if not cash_id:
+            cash_code = "1010" if jtype == "bank" else "1000"
+            cash_id = account_id_by_code(cash_code) or account_id_by_code("1000")
+        partner_acc_id = company_account_id(
+            None, "receivable_account_id" if inbound else "payable_account_id",
+            "1200" if inbound else "2000")
+        cash = [cash_id] if cash_id else []
+        partner_acc = [partner_acc_id] if partner_acc_id else []
         if not cash or not partner_acc:
             raise ValueError("حسابات النقدية أو الشريك غير موجودة في شجرة الحسابات")
         mv = Move.create({
@@ -315,7 +580,6 @@ class AccountPayment(BaseModel):
             "date": pay.get("date") or datetime.date.today().isoformat(),
             "ref": pay.get("name"),
             "state": "posted",
-            "amount_total": amount,
         })
         if inbound:
             Line.create({"move_id": mv, "account_id": cash[0],
@@ -337,11 +601,149 @@ class AccountPayment(BaseModel):
         return True
 
 
+class AccountPaymentAllocation(BaseModel):
+    _name = "account.payment.allocation"
+    _description = "تخصيص دفعة لفاتورة"
+    payment_id = f.Many2one("account.payment", string="الدفعة", required=True)
+    move_id = f.Many2one("account.move", string="الفاتورة", required=True)
+    amount = f.Float(string="المبلغ المخصص", required=True)
+    _order = "id"
+
+    @classmethod
+    def _check_payment_open(cls, payment_ids):
+        Pay = registry.get("account.payment")
+        for pid in payment_ids or []:
+            if pid:
+                p = Pay.read([pid], load=False)
+                if p and p[0].get("state") == "posted":
+                    raise ValueError("لا يمكن تعديل تخصيصات دفعة مرحّلة")
+
+    @classmethod
+    def create(cls, vals):
+        vals = dict(vals)
+        cls._check_payment_open([vals.get("payment_id")])
+        return super().create(vals)
+
+    @classmethod
+    def write(cls, ids, vals):
+        if isinstance(ids, int):
+            ids = [ids]
+        cls._check_payment_open(
+            [r.get("payment_id") for r in cls.read(ids, load=False)])
+        return super().write(ids, vals)
+
+    @classmethod
+    def unlink(cls, ids):
+        if isinstance(ids, int):
+            ids = [ids]
+        cls._check_payment_open(
+            [r.get("payment_id") for r in cls.read(ids, load=False)])
+        return super().unlink(ids)
+
+
 class AccountFiscalPosition(BaseModel):
     _name = "account.fiscal.position"
     _description = "الوضع الضريبي"
     name = f.Char(string="الاسم", required=True)
     active = f.Boolean(string="نشط", default=True)
+    tax_ids = f.One2many("account.fiscal.position.tax", "position_id",
+                         string="خرائط الضرائب")
+    account_ids = f.One2many("account.fiscal.position.account", "position_id",
+                             string="خرائط الحسابات")
+
+    @classmethod
+    def _partner_position(cls, partner_id):
+        if not partner_id:
+            return None
+        Partner = registry.get("res.partner")
+        recs = Partner.read([partner_id], load=False) if Partner else []
+        return recs[0].get("fiscal_position_id") if recs else None
+
+    @classmethod
+    def map_tax(cls, position_id, tax_id):
+        """Destination tax for a source tax under a fiscal position."""
+        if not position_id or not tax_id:
+            return tax_id
+        TaxMap = registry.get("account.fiscal.position.tax")
+        found = TaxMap.search([("position_id", "=", position_id),
+                               ("tax_src_id", "=", tax_id)], limit=1) if TaxMap else []
+        if found:
+            row = TaxMap.read(found[0], load=False)[0]
+            return row.get("tax_dest_id") or tax_id
+        return tax_id
+
+    @classmethod
+    def map_account(cls, position_id, account_id):
+        """Destination account for a source account under a fiscal position."""
+        if not position_id or not account_id:
+            return account_id
+        AccMap = registry.get("account.fiscal.position.account")
+        found = AccMap.search([("position_id", "=", position_id),
+                               ("account_src_id", "=", account_id)], limit=1) if AccMap else []
+        if found:
+            row = AccMap.read(found[0], load=False)[0]
+            return row.get("account_dest_id") or account_id
+        return account_id
+
+    @classmethod
+    def map_tax_for_partner(cls, partner_id, tax_id):
+        return cls.map_tax(cls._partner_position(partner_id), tax_id)
+
+    @classmethod
+    def map_account_for_partner(cls, partner_id, account_id):
+        return cls.map_account(cls._partner_position(partner_id), account_id)
+
+    @classmethod
+    def map_account_for_position(cls, position_id, account_id):
+        return cls.map_account(position_id, account_id)
+
+
+class AccountFiscalPositionTax(BaseModel):
+    _name = "account.fiscal.position.tax"
+    _description = "خريطة ضريبة في الوضع الضريبي"
+    position_id = f.Many2one("account.fiscal.position", string="الوضع الضريبي",
+                             required=True)
+    tax_src_id = f.Many2one("account.tax", string="الضريبة الأصلية", required=True)
+    tax_dest_id = f.Many2one("account.tax", string="الضريبة الوجهة")
+    _order = "id"
+
+
+class AccountFiscalPositionAccount(BaseModel):
+    _name = "account.fiscal.position.account"
+    _description = "خريطة حساب في الوضع الضريبي"
+    position_id = f.Many2one("account.fiscal.position", string="الوضع الضريبي",
+                             required=True)
+    account_src_id = f.Many2one("account.account", string="الحساب الأصلي",
+                                 required=True)
+    account_dest_id = f.Many2one("account.account", string="الحساب الوجهة")
+    _order = "id"
+
+
+def effective_tax_ids(partner_id, tax_ids):
+    """Mapped (via the partner's fiscal position), de-duplicated tax ids."""
+    FP = registry.get("account.fiscal.position")
+    out = []
+    for tid in tax_ids or []:
+        if not tid:
+            continue
+        dest = FP.map_tax_for_partner(partner_id, tid) if FP else tid
+        if dest and dest not in out:
+            out.append(dest)
+    return out
+
+
+def line_tax_amounts(partner_id, tax_ids, subtotal):
+    """[(tax_id, tax_record, amount)] with fiscal-position mapping applied."""
+    Tax = registry.get("account.tax")
+    out = []
+    for tid in effective_tax_ids(partner_id, tax_ids):
+        t = Tax.read([tid], load=False)[0]
+        if t.get("type") == "fixed":
+            amt = t.get("amount") or 0.0
+        else:
+            amt = subtotal * (t.get("amount") or 0) / 100.0
+        out.append((tid, t, round(amt, 2)))
+    return out
 
 
 class AccountBankStatement(BaseModel):
@@ -370,26 +772,31 @@ class AccountBankStatement(BaseModel):
         ln = registry.get("account.bank.statement.line").read(line_id, load=False)[0]
         registry.get("account.bank.statement.line").write(line_id, {"reconciled": True})
         st = cls.read(oid, load=False)[0]
-        cash = registry.get("account.account").search([("code", "=", "1000")], limit=1)
+        _jr = registry.get("account.journal").read(
+            [st["journal_id"]], load=False) if st.get("journal_id") else []
+        _cash_id = (_jr[0].get("account_id") if _jr and _jr[0].get("account_id")
+                    else None) or account_id_by_code("1000")
+        cash = [_cash_id] if _cash_id else []
         if cash and ln["amount"]:
             mv = registry.get("account.move").create({
                 "name": f"REC/{registry.get('account.bank.statement').search_count([])+1:04d}",
                 "journal_id": st["journal_id"], "partner_id": ln["partner_id"],
                 "date": ln["date"] or datetime.date.today().isoformat(),
                 "ref": st["name"], "state": "posted",
-                "amount_total": abs(ln["amount"]),
             })
             if ln["amount"] > 0:
                 registry.get("account.move.line").create({"move_id": mv, "account_id": cash[0],
                     "name": ln["name"], "debit": ln["amount"]})
-                rev = registry.get("account.account").search([("code", "=", "4000")], limit=1)
+                _inc = company_account_id(None, "income_account_id", "4000")
+                rev = [_inc] if _inc else []
                 if rev:
                     registry.get("account.move.line").create({"move_id": mv, "account_id": rev[0],
                         "name": ln["name"], "credit": ln["amount"]})
             else:
                 registry.get("account.move.line").create({"move_id": mv, "account_id": cash[0],
                     "name": ln["name"], "credit": -ln["amount"]})
-                exp = registry.get("account.account").search([("code", "=", "6000")], limit=1)
+                _exp = company_account_id(None, "expense_account_id", "6000")
+                exp = [_exp] if _exp else []
                 if exp:
                     registry.get("account.move.line").create({"move_id": mv, "account_id": exp[0],
                         "name": ln["name"], "debit": -ln["amount"]})
@@ -399,6 +806,37 @@ class AccountBankStatement(BaseModel):
     def action_done(cls, oid):
         cls.write(oid, {"state": "done"})
         return True
+
+    @classmethod
+    def action_import(cls, oid, rows):
+        st = cls.read(oid, load=False)[0]
+        bal = st.get("balance_start") or 0.0
+        Line = registry.get("account.bank.statement.line")
+        for r in rows or []:
+            amt = float(r.get("amount") or 0)
+            bal += amt
+            Line.create({
+                "statement_id": oid,
+                "date": r.get("date") or datetime.date.today().isoformat(),
+                "name": r.get("name") or r.get("label") or "",
+                "amount": amt,
+            })
+        cls.write(oid, {"balance_end": round(bal, 3)})
+        return True
+
+    @classmethod
+    def action_parse_mt940(cls, oid, text):
+        import re
+        rows = []
+        for ln in (text or "").splitlines():
+            m = re.match(r":61:\d{6}(D|C)([\d,]+)", ln.strip())
+            if m:
+                amt = float(m.group(2).replace(",", "."))
+                if m.group(1) == "D":
+                    amt = -amt
+                rows.append({"date": datetime.date.today().isoformat(),
+                             "label": ln.strip(), "amount": amt})
+        return cls.action_import(oid, rows)
 
 
 class AccountBankStatementLine(BaseModel):
@@ -410,7 +848,16 @@ class AccountBankStatementLine(BaseModel):
     date = f.Date(string="التاريخ")
     amount = f.Float(string="المبلغ", default=0.0)
     reconciled = f.Boolean(string="تمت التسوية", default=False)
+    move_id = f.Many2one("account.move", string="القيد")
     _order = "id"
+
+    @classmethod
+    def action_reconcile(cls, oid, move_id=None):
+        vals = {"reconciled": True}
+        if move_id:
+            vals["move_id"] = move_id
+        cls.write(oid, vals)
+        return True
 
 
 class AccountReport(BaseModel):
@@ -530,8 +977,11 @@ class AccountReport(BaseModel):
         """Cash flow: net movement of cash/bank accounts."""
         out = []
         total = 0.0
-        for aid in registry.get("account.account").search(
-                [("code", "in", ["1000", "1010", "1020"])]):
+        aids = cash_account_ids()
+        if not aids:
+            aids = registry.get("account.account").search(
+                [("code", "in", ["1000", "1010", "1020"])])
+        for aid in aids:
             acc = registry.get("account.account").read(aid, load=False)[0]
             deb, cred = cls._balance(aid)
             net = deb - cred
@@ -557,12 +1007,22 @@ class AccountReport(BaseModel):
 
     @classmethod
     def _home_compute(cls):
-        def acc_bal(code):
-            a = registry.get("account.account").search([("code", "=", code)], limit=1)
-            if not a:
+        def acc_bal(field, code):
+            aid = company_account_id(None, field, code)
+            if not aid:
                 return 0.0
-            d, c = cls._balance(a[0])
+            d, c = cls._balance(aid)
             return round(d - c, 2)
+
+        def cash_bal():
+            aids = cash_account_ids()
+            if aids:
+                total = 0.0
+                for aid in aids:
+                    d, c = cls._balance(aid)
+                    total += d - c
+                return round(total, 2)
+            return acc_bal(None, "1000")
         sales = sum(
             (registry.get("sale.order").read(o, load=False)[0]["amount_total"] or 0)
             for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]))
@@ -651,8 +1111,8 @@ class AccountReport(BaseModel):
             "top_customers": top_cust,
             "kpi": {
                 "sales": round(sales, 2), "purchases": round(purchases, 2),
-                "cash": acc_bal("1000"), "receivables": acc_bal("1200"),
-                "payables": -acc_bal("2000"), "stock_value": round(stock_value, 2),
+                "cash": cash_bal(), "receivables": acc_bal("receivable_account_id", "1200"),
+                "payables": -acc_bal("payable_account_id", "2000"), "stock_value": round(stock_value, 2),
                 "low_stock": low,
             },
             "counts": {
@@ -781,22 +1241,30 @@ class AccountReport(BaseModel):
     @classmethod
     def dashboard(cls):
         """Financial KPIs snapshot."""
-        def bal(code):
-            a = registry.get("account.account").search([("code", "=", code)], limit=1)
-            if not a:
+        def bal_account(aid):
+            if not aid:
                 return 0.0
-            d, c = cls._balance(a[0])
+            d, c = cls._balance(aid)
             return round(d - c, 2)
+
+        def bal(field, code):
+            return bal_account(company_account_id(None, field, code))
+
+        def cash_bal():
+            aids = cash_account_ids()
+            if aids:
+                return round(sum(bal_account(a) for a in aids), 2)
+            return bal(None, "1000")
         inc = exp = 0.0
         for aid in registry.get("account.account").search([("user_type", "=", "income")]):
             d, c = cls._balance(aid); inc += c - d
         for aid in registry.get("account.account").search([("user_type", "=", "expense")]):
             d, c = cls._balance(aid); exp += d - c
         return {
-            "cash": bal("1000"),
-            "receivables": bal("1200"),
-            "inventory": bal("1500"),
-            "payables": -bal("2000"),
+            "cash": cash_bal(),
+            "receivables": bal("receivable_account_id", "1200"),
+            "inventory": bal("stock_account_id", "1500"),
+            "payables": -bal("payable_account_id", "2000"),
             "revenue": round(inc, 2),
             "expense": round(exp, 2),
             "profit": round(inc - exp, 2),
@@ -807,9 +1275,10 @@ class AccountReport(BaseModel):
         """Receivables aging by due date buckets."""
         today = datetime.date.today()
         buckets = {"current": 0.0, "1-30": 0.0, "31-60": 0.0, "61-90": 0.0, "90+": 0.0}
-        ar = registry.get("account.account").search([("code", "=", "1200")], limit=1)
-        if not ar:
+        ar_id = company_account_id(None, "receivable_account_id", "1200")
+        if not ar_id:
             return []
+        ar = [ar_id]
         _cache = {}
         for lid in registry.get("account.move.line").search(
                 [("account_id", "=", ar[0])]):
@@ -824,6 +1293,40 @@ class AccountReport(BaseModel):
                 continue
             overdue = (today - datetime.date.fromisoformat(due)).days
             amt = ln["debit"] - ln["credit"]
+            if overdue <= 0:
+                buckets["current"] += amt
+            elif overdue <= 30:
+                buckets["1-30"] += amt
+            elif overdue <= 60:
+                buckets["31-60"] += amt
+            elif overdue <= 90:
+                buckets["61-90"] += amt
+            else:
+                buckets["90+"] += amt
+        return [{"bucket": k, "amount": round(v, 2)} for k, v in buckets.items()]
+
+    @classmethod
+    def aging_payables(cls, days=30):
+        """Payables aging by due date buckets (أعمار ديون الموردين)."""
+        today = datetime.date.today()
+        buckets = {"current": 0.0, "1-30": 0.0, "31-60": 0.0, "61-90": 0.0, "90+": 0.0}
+        ap_id = company_account_id(None, "payable_account_id", "2000")
+        if not ap_id:
+            return []
+        _cache = {}
+        for lid in registry.get("account.move.line").search(
+                [("account_id", "=", ap_id)]):
+            ln = registry.get("account.move.line").read(lid, load=False)[0]
+            if not cls._move_posted(ln.get("move_id"), _cache):
+                continue
+            if ln.get("full_reconcile_id"):
+                continue
+            amt = (ln["credit"] or 0) - (ln["debit"] or 0)
+            due = ln["date_maturity"]
+            if not due:
+                buckets["current"] += amt
+                continue
+            overdue = (today - datetime.date.fromisoformat(due)).days
             if overdue <= 0:
                 buckets["current"] += amt
             elif overdue <= 30:
@@ -860,3 +1363,4 @@ def setup():
     if not AccountTax.search([], limit=1):
         AccountTax.create({"name": "ضريبة 15%", "amount": 15.0})
         AccountTax.create({"name": "بدون ضريبة", "amount": 0.0})
+    AccountMove._backfill_move_types()

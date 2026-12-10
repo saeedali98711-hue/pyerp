@@ -554,7 +554,8 @@ class BaseModel(metaclass=BaseModelMeta):
         params = []
         for fname, value in vals.items():
             field = cls._fields.get(fname)
-            if field is None or isinstance(field, f.One2many):
+            if field is None or isinstance(field, f.One2many) \
+                    or getattr(field, "compute", None):
                 continue
             sets.append(f'"{fname}" = ?')
             params.append(field.to_db(field.validate(value)))

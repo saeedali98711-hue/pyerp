@@ -36,6 +36,14 @@ class ResCompany(BaseModel):
     address = f.Text(string="العنوان")
     website = f.Char(string="الموقع الإلكتروني")
     lock_date = f.Date(string="تاريخ القفل")
+    vat = f.Char(string="الرقم الضريبي")
+    receivable_account_id = f.Many2one("account.account", string="حساب العملاء")
+    payable_account_id = f.Many2one("account.account", string="حساب الموردين")
+    income_account_id = f.Many2one("account.account", string="حساب الإيرادات")
+    expense_account_id = f.Many2one("account.account", string="حساب المصروفات")
+    stock_account_id = f.Many2one("account.account", string="حساب المخزون")
+    production_account_id = f.Many2one("account.account", string="حساب تكلفة الإنتاج")
+    tax_account_id = f.Many2one("account.account", string="حساب الضرائب")
     active = f.Boolean(string="نشط", default=True)
 
 
@@ -83,6 +91,7 @@ class ResPartner(BaseModel):
     city = f.Char(string="المدينة")
     zip = f.Char(string="الرمز البريدي")
     country_id = f.Many2one("res.country", string="الدولة")
+    fiscal_position_id = f.Many2one("account.fiscal.position", string="الوضع الضريبي")
     vat = f.Char(string="الرقم الضريبي")
     customer = f.Boolean(string="عميل", default=True)
     supplier = f.Boolean(string="مورد", default=False)
@@ -103,8 +112,13 @@ class ResPartner(BaseModel):
         for mid in registry.get("account.move").search(
                 [("partner_id", "=", oid), ("state", "=", "posted")]):
             mv = registry.get("account.move").read(mid, load=False)[0]
-            # customer invoice (receivable) increases invoiced; vendor bill is payable
-            invoiced += mv["amount_total"] or 0
+            # signed total: refunds (out_refund/in_refund) reduce the balance
+            signed = mv.get("amount_total_signed")
+            if signed is None:
+                signed = mv["amount_total"] or 0
+                if mv.get("move_type") in ("out_refund", "in_refund"):
+                    signed = -signed
+            invoiced += signed or 0
         for pid in registry.get("account.payment").search(
                 [("partner_id", "=", oid), ("state", "=", "posted")]):
             paid += registry.get("account.payment").read(pid, load=False)[0]["amount"] or 0
