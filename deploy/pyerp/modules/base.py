@@ -1253,6 +1253,42 @@ class IrFilters(BaseModel):
     _sql_constraints = [("name_model_user_uniq", "UNIQUE(name, model, user_id)", "اسم الفلتر مستخدم مسبقاً لهذا النموذج والمستخدم")]
 
 
+class IrActionsActWindow(BaseModel):
+    """Window action (مثل Odoo ir.actions.act_window)."""
+    _name = "ir.actions.act_window"
+    _description = "إجراء نافذة"
+    name = f.Char(string="الاسم", required=True)
+    res_model = f.Char(string="النموذج")
+    domain = f.Text(string="المجال (JSON)", default="[]")
+    context = f.Text(string="السياق (JSON)", default="{}")
+    _order = "name"
+
+
+class IrConfigParameter(BaseModel):
+    """System parameters (مثل Odoo ir.config_parameter): key/value store."""
+    _name = "ir.config_parameter"
+    _description = "معامل إعدادات"
+    key = f.Char(string="المفتاح", required=True)
+    value = f.Text(string="القيمة")
+    _order = "key"
+    _sql_constraints = [("key_uniq", "UNIQUE(key)", "المفتاح موجود مسبقاً.")]
+
+    @classmethod
+    def get_param(cls, key, default=None):
+        found = cls.search([("key", "=", key)], limit=1)
+        if found:
+            return cls.read(found[0], load=False)[0].get("value")
+        return default
+
+    @classmethod
+    def set_param(cls, key, value):
+        found = cls.search([("key", "=", key)], limit=1)
+        if found:
+            cls.write(found[0], {"value": value})
+            return found[0]
+        return cls.create({"key": key, "value": value})
+
+
 class MailMessage(BaseModel):
     """Chatter messages: notes, emails, system notifications on any record."""
     _name = "mail.message"
@@ -1268,8 +1304,18 @@ class MailMessage(BaseModel):
     subject = f.Char(string="الموضوع")
     parent_id = f.Many2one("mail.message", string="الرد على")
     subtype = f.Char(string="النوع الفرعي")
+    date = f.DateTime(string="التاريخ")
     _order = "id desc"
     _sql_constraints = [("model_res_id_idx", "INDEX", "model, res_id")]
+
+    @classmethod
+    def post(cls, model, res_id, body, author_id=None, message_type="comment",
+             parent_id=None):
+        import datetime
+        return cls.create({"model": model, "res_id": res_id, "body": body,
+                           "author_id": author_id, "message_type": message_type,
+                           "parent_id": parent_id,
+                           "date": datetime.datetime.now().isoformat()})
 
 
 class MailActivity(BaseModel):

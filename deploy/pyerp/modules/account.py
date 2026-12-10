@@ -1,4 +1,4 @@
-﻿"""Accounting module: chart of accounts, journals, invoices, payments, taxes."""
+"""Accounting module: chart of accounts, journals, invoices, payments, taxes."""
 import datetime
 import collections
 import time
@@ -1338,6 +1338,18 @@ class AccountReport(BaseModel):
             else:
                 buckets["90+"] += amt
         return [{"bucket": k, "amount": round(v, 2)} for k, v in buckets.items()]
+
+
+class AccountBank(BaseModel):
+    _name = "account.bank"
+    _description = "الحسابات البنكية"
+    name = f.Char(string="البنك", required=True)
+    account_number = f.Char(string="رقم الحساب")
+    iban = f.Char(string="IBAN")
+    balance = f.Float(string="الرصيد")
+    currency_id = f.Many2one("res.currency", string="العملة")
+    active = f.Boolean(string="نشط", default=True)
+    _order = "name"
 
 
 def setup():

@@ -1,11 +1,11 @@
-﻿"""Sales module: quotations, sales orders, order lines, invoicing."""
+"""Sales module: quotations, sales orders, order lines, invoicing."""
 import datetime
 from erp.orm import BaseModel, registry
 from erp import fields as f
 
 manifest = {
     "name": "المبيعات",
-    "depends": ["account"],
+    "depends": ["account", "stock"],
 }
 
 

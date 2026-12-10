@@ -1,11 +1,11 @@
-﻿"""Integration module: mail outbox, payment gateways, shipping carriers."""
+"""Integration module: mail outbox, payment gateways, shipping carriers."""
 import datetime
 from erp.orm import BaseModel, registry
 from erp import fields as f
 
 manifest = {
     "name": "التكامل",
-    "depends": ["base"],
+    "depends": ["base", "account", "product"],
 }
 
 
@@ -157,104 +157,6 @@ class ShippingShipment(BaseModel):
     def action_deliver(cls, oid):
         cls.write(oid, {"state": "delivered"})
         return True
-
-class AccountBank(BaseModel):
-    _name = "account.bank"
-    _description = "الحسابات البنكية"
-    name = f.Char(string="البنك", required=True)
-    account_number = f.Char(string="رقم الحساب")
-    iban = f.Char(string="IBAN")
-    balance = f.Float(string="الرصيد")
-    currency_id = f.Many2one("res.currency", string="العملة")
-    active = f.Boolean(string="نشط", default=True)
-    _order = "name"
-
-
-
-
-class ContractRecurring(BaseModel):
-    _name = "contract.recurring"
-    _description = "فوترة دورية"
-    name = f.Char(string="الاسم", required=True)
-    partner_id = f.Many2one("res.partner", string="العميل", required=True)
-    product_id = f.Many2one("product.product", string="المنتج", required=True)
-    qty = f.Float(string="الكمية", default=1.0)
-    price = f.Float(string="السعر", default=0.0)
-    interval = f.Selection([("month", "شهري"), ("quarter", "ربع سنوي"), ("year", "سنوي")],
-                           string="الدورية", default="month")
-    next_date = f.Date(string="الفاتورة التالية")
-    active = f.Boolean(string="نشط", default=True)
-    _order = "next_date"
-
-    @classmethod
-    def action_generate(cls, oid):
-        import datetime
-        r = cls.read(oid, load=False)[0]
-        amount = round((r.get("qty") or 0) * (r.get("price") or 0), 2)
-        Acc = registry.get("account.account")
-        Journal = registry.get("account.journal")
-        Prod = registry.get("product.product")
-
-        def _acc_by_code(code):
-            found = Acc.search([("code", "=", code)], limit=1,) if Acc else []
-            if found:
-                return found[0]
-            any_ids = Acc.search([], limit=1) if Acc else []
-            return any_ids[0] if any_ids else None
-
-        prod_name = r.get("name") or ""
-        if Prod is not None and r.get("product_id"):
-            prec = Prod.read([r["product_id"]], load=False)
-            if prec:
-                prod_name = prec[0].get("name") or prod_name
-        journals = Journal.search([], limit=1) if Journal else []
-        ar_id = _acc_by_code("1200")
-        income_id = _acc_by_code("4000")
-        lines = []
-        if amount and ar_id and income_id:
-            lines = [
-                (0, 0, {"account_id": ar_id, "name": prod_name, "debit": amount}),
-                (0, 0, {"account_id": income_id, "name": prod_name, "credit": amount}),
-            ]
-        inv = registry.get("account.move").create({
-            "journal_id": journals[0] if journals else None,
-            "partner_id": r["partner_id"],
-            "date": datetime.date.today().isoformat(),
-            "amount_total": amount,
-            "line_ids": lines,
-        })
-        d = {"month": 30, "quarter": 91, "year": 365}[r["interval"]]
-        cls.write(oid, {"next_date": (datetime.date.today() + datetime.timedelta(days=d)).isoformat()})
-        return inv
-
-    @classmethod
-    def action_run_due(cls):
-        import datetime
-        today = datetime.date.today().isoformat()
-        due = cls.search([("active", "=", True), ("next_date", "<=", today)])
-        for oid in due:
-            cls.action_generate(oid)
-        return len(due)
-
-
-class MailMessage(BaseModel):
-    _name = "mail.message"
-    _description = "رسالة"
-    model = f.Char(string="النموذج", required=True)
-    res_id = f.Integer(string="رقم السجل", required=True)
-    author_id = f.Many2one("res.users", string="الكاتب")
-    body = f.Text(string="النص")
-    message_type = f.Selection([("comment", "تعليق"), ("note", "ملاحظة"), ("email", "بريد")],
-                              string="النوع", default="comment")
-    date = f.DateTime(string="التاريخ")
-    _order = "id desc"
-
-    @classmethod
-    def post(cls, model, res_id, body, author_id=None, message_type="comment"):
-        import datetime
-        return cls.create({"model": model, "res_id": res_id, "body": body,
-                           "author_id": author_id, "message_type": message_type,
-                           "date": datetime.datetime.now().isoformat()})
 
 
 class ApprovalWorkflow(BaseModel):

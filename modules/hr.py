@@ -13,7 +13,7 @@ from erp import fields as f
 
 manifest = {
     "name": "الموارد البشرية",
-    "depends": ["base"],
+    "depends": ["base", "mrp"],
 }
 
 
@@ -137,3 +137,17 @@ def setup():
         HrEmployee.create({"name": "محمد حسن", "job_title": "كابتن",
             "department_id": HrDepartment.search([("name", "=", "الخدمة")], limit=1)[0],
             "salary": 6000.0, "hire_date": "2023-06-01"})
+
+
+class MrpTimesheet(BaseModel):
+    """Actual labor hours logged against a work order (سجل ساعات العمل)."""
+    _name = "mrp.timesheet"
+    _description = "سجل ساعات العمل"
+    production_id = f.Many2one("mrp.production", string="أمر الإنتاج", required=True)
+    workorder_id = f.Many2one("mrp.workorder", string="أمر التشغيل")
+    user_id = f.Many2one("res.users", string="الموظف")
+    workcenter_id = f.Many2one("mrp.workcenter", string="مركز العمل")
+    hours = f.Float(string="الساعات", default=0.0)
+    date = f.Date(string="التاريخ")
+    _order = "id"
+
