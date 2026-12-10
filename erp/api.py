@@ -275,9 +275,13 @@ def _allowed_ids(model, base_domain, session):
 def _restrict_ids(model, ids, session):
     """Filter ids by company scope and record rules (read/write/unlink)."""
     cls = registry.get(model)
-    if isinstance(ids, int):
+    if isinstance(ids, int) or (isinstance(ids, str) and ids.lstrip("-").isdigit()):
         ids = [ids]
-    out = list(ids or [])
+    out = []
+    for _i in (ids or []):
+        if isinstance(_i, str) and _i.lstrip("-").isdigit():
+            _i = int(_i)
+        out.append(_i)
     if not _is_admin(session) and cls is not None \
             and "company_id" in cls._fields and model not in _COMPANY_EXEMPT:
         allowed = set(cls.search(_scope_domain(model, [], session)))

@@ -380,9 +380,20 @@ def setup():
         _gids = ResGroups.search([("name", "=", _gname)])
         if _gids:
             _g = ResGroups.read(_gids[0], load=False)[0]
-            if not (_g.get("model_access") or "").strip():
+            try:
+                _cur = json.loads(_g.get("model_access") or "{}")
+            except Exception:
+                _cur = {}
+            if not isinstance(_cur, dict):
+                _cur = {}
+            _changed = False
+            for _m, _perm in _rights_map.items():
+                if _m not in _cur:
+                    _cur[_m] = _perm
+                    _changed = True
+            if _changed:
                 ResGroups.write(_gids[0], {
-                    "model_access": json.dumps(_rights_map, ensure_ascii=False)})
+                    "model_access": json.dumps(_cur, ensure_ascii=False)})
     # migrate any legacy plaintext passwords to hashed
     for u in ResUser.search([], limit=1000):
         rec = ResUser.read(u, load=False)[0]

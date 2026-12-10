@@ -1824,7 +1824,7 @@ function renderField(model, fname, f, rec) {
           try { d = JSON.parse(g.model_access || "{}"); } catch (e) { d = {}; }
           d[m] = d[m] || {};
           d[m].write = true; d[m].create = true; d[m].unlink = true;
-          rpc("res.groups", "write", [gid, { model_access: JSON.stringify(d) }])
+          rpc("res.groups", "write", [parseInt(gid, 10), { model_access: JSON.stringify(d) }])
             .then(() => { toast("تم منح الصلاحية لـ " + g.name); sel.value = ""; })
             .catch(e => toast(e.message, true));
         };

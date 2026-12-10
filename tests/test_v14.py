@@ -189,6 +189,46 @@ class SecurityAccountingTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["id"], self.partner)
 
+    def test_string_id_write_normalized(self):
+        # rights editor grant-select sends gid as a string: write [gid_str, vals]
+        import json
+        admin = {"user_id": 1, "login": "admin"}
+        gid = self.Group.create({"name": "__sec_strid__"})
+        try:
+            api.call_kw("res.groups", "write",
+                        [str(gid), {"model_access": json.dumps(
+                            {"res.partner": {"read": True}})}], {}, admin)
+            rec = self.Group.read([gid], load=False)[0]
+            self.assertIn("res.partner", json.loads(rec["model_access"] or "{}"))
+            api.call_kw("res.groups", "write",
+                        [[str(gid)], {"menu_access": "pos"}], {}, admin)
+            rec = self.Group.read([gid], load=False)[0]
+            self.assertEqual(rec["menu_access"], "pos")
+        finally:
+            self.Group.unlink([gid])
+
+    def test_predefined_template_merged_on_setup(self):
+        # a predefined group saved with a partial model_access (e.g. via UI)
+        # must regain the missing template models on setup, keeping customs
+        import json
+        from modules import base as base_mod
+        gids = self.Group.search([("name", "=", "محاسب")])
+        self.assertTrue(gids)
+        gid = gids[0]
+        orig = self.Group.read([gid], load=False)[0].get("model_access")
+        try:
+            self.Group.write(gid, {"model_access": json.dumps(
+                {"res.partner": {"read": True, "write": False,
+                                 "create": False, "unlink": False}})})
+            base_mod.setup()
+            merged = json.loads(
+                self.Group.read([gid], load=False)[0]["model_access"] or "{}")
+            self.assertIn("account.move", merged)
+            self.assertIn("res.partner", merged)
+        finally:
+            if orig is not None:
+                self.Group.write(gid, {"model_access": orig})
+
     def test_reports_posted_only(self):
         cash = self._acc("9100", "sec cash")
         rev = self._acc("9200", "sec rev", "income")
