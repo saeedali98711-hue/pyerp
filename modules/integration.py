@@ -40,7 +40,8 @@ class MailMail(BaseModel):
     @classmethod
     def create(cls, vals):
         vals = dict(vals)
-        vals.setdefault("date", datetime.datetime.now().isoformat(timespec="seconds"))
+        if not vals.get("date"):
+            vals["date"] = datetime.datetime.now().isoformat(timespec="seconds")
         return super().create(vals)
 
     @classmethod

@@ -154,7 +154,8 @@ class QualityInspection(BaseModel):
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", f"QC/{cls.search_count([]) + 1:05d}")
+        if not vals.get("name"):
+            vals["name"] = cls._next_ref("QC/")
         if not vals.get("date"):
             vals["date"] = datetime.date.today().isoformat()
         return super().create(vals)
@@ -200,7 +201,8 @@ class MaintenanceRequest(BaseModel):
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", f"MR/{cls.search_count([]) + 1:05d}")
+        if not vals.get("name"):
+            vals["name"] = cls._next_ref("MR/")
         if not vals.get("date"):
             vals["date"] = datetime.date.today().isoformat()
         return super().create(vals)
@@ -241,12 +243,14 @@ class MrpProduction(BaseModel):
 
     @classmethod
     def _next_name(cls):
-        return f"MO/{cls.search_count([]) + 1:05d}"
+        return cls._next_ref("MO/")
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", cls._next_name())
-        vals.setdefault("date_start", datetime.date.today().isoformat())
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
+        if not vals.get("date_start"):
+            vals["date_start"] = datetime.date.today().isoformat()
         return super().create(vals)
 
     @classmethod

@@ -29,7 +29,7 @@ class Contract(BaseModel):
     def create(cls, vals):
         vals = dict(vals)
         if not vals.get("name"):
-            vals["name"] = "C/{}".format(cls.search_count([]) + 1)
+            vals["name"] = cls._next_ref("C/")
         if not vals.get("date_start"):
             vals["date_start"] = datetime.date.today().isoformat()
         return super().create(vals)

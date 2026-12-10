@@ -56,7 +56,8 @@ class HrAttendance(BaseModel):
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("date", datetime.date.today().isoformat())
+        if not vals.get("date"):
+            vals["date"] = datetime.date.today().isoformat()
         return super().create(vals)
 
 
@@ -106,11 +107,12 @@ class HrPayslip(BaseModel):
 
     @classmethod
     def _next_name(cls):
-        return f"PAY/{cls.search_count([]) + 1:05d}"
+        return cls._next_ref("PAY/")
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", cls._next_name())
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
         if not vals.get("basic") and vals.get("employee_id"):
             emp = registry.get("hr.employee").read(vals["employee_id"], load=False)[0]
             vals["basic"] = emp["salary"] or 0.0

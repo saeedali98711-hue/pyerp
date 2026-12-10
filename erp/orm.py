@@ -60,6 +60,24 @@ class BaseModel(metaclass=BaseModelMeta):
     _order = "id"
     _sql_constraints = []  # list of (name, sql, message)
 
+    @classmethod
+    def _next_ref(cls, prefix, digits=5):
+        """التالي لمرجع تلقائي مثل S00001 أو IN/00012: أكبر رقم موجود للبادئة + 1."""
+        import re
+        mx = 0
+        ids = cls.search([])
+        if ids:
+            try:
+                recs = cls.read(ids, load=False)
+            except Exception:
+                recs = cls.read(ids)
+            pat = re.compile(r"^" + re.escape(prefix) + r"(\d+)$")
+            for r in recs:
+                m = pat.match(str(r.get("name") or "").strip())
+                if m:
+                    mx = max(mx, int(m.group(1)))
+        return f"{prefix}{mx + 1:0{digits}d}"
+
     # ----- schema -----
     @classmethod
     def _create_table(cls):

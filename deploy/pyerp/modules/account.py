@@ -123,8 +123,7 @@ class AccountMove(BaseModel):
         if not vals.get("journal_id"):
             vals["journal_id"] = cls._ensure_journal()
         if not vals.get("name"):
-            n = cls.search_count([]) + 1
-            vals["name"] = "INV/{:05d}".format(n)
+            vals["name"] = cls._next_ref("INV/")
         return super().create(vals)
 
     @classmethod

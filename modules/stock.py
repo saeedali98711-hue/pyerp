@@ -158,7 +158,7 @@ class StockMove(BaseModel):
 class StockPicking(BaseModel):
     _name = "stock.picking"
     _description = "إذن النقل"
-    name = f.Char(string="المرجع")
+    name = f.Char(string="المرجع", readonly=True)
     partner_id = f.Many2one("res.partner", string="جهة الاتصال")
     picking_type = f.Selection(
         [("incoming", "استلام"), ("outgoing", "شحن"),
@@ -178,16 +178,17 @@ class StockPicking(BaseModel):
 
     @classmethod
     def _next_name(cls, prefix="WH"):
-        n = cls.search_count([]) + 1
-        return f"{prefix}/{n:05d}"
+        return cls._next_ref(prefix + "/")
 
     @classmethod
     def create(cls, vals):
         ptype = vals.get("picking_type", "internal")
         prefix = {"incoming": "IN", "outgoing": "OUT",
                   "production": "ISS"}.get(ptype, "WH")
-        vals.setdefault("name", cls._next_name(prefix))
-        vals.setdefault("scheduled_date", datetime.date.today().isoformat())
+        if not vals.get("name"):
+            vals["name"] = cls._next_name(prefix)
+        if not vals.get("scheduled_date"):
+            vals["scheduled_date"] = datetime.date.today().isoformat()
         # auto set source/dest by type if missing
         if ptype == "incoming" and not vals.get("location_dest_id"):
             loc = registry.get("stock.location").search(
@@ -195,22 +196,25 @@ class StockPicking(BaseModel):
             vals["location_dest_id"] = loc[0] if loc else None
             sup = registry.get("stock.location").search(
                 [("usage", "=", "supplier")], limit=1)
-            vals.setdefault("location_id", sup[0] if sup else None)
+            if not vals.get("location_id"):
+                vals["location_id"] = sup[0] if sup else None
         elif ptype == "outgoing" and not vals.get("location_id"):
             loc = registry.get("stock.location").search(
                 [("usage", "=", "internal")], limit=1)
             vals["location_id"] = loc[0] if loc else None
             cus = registry.get("stock.location").search(
                 [("usage", "=", "customer")], limit=1)
-            vals.setdefault("location_dest_id", cus[0] if cus else None)
+            if not vals.get("location_dest_id"):
+                vals["location_dest_id"] = cus[0] if cus else None
         elif ptype == "production":
             loc = registry.get("stock.location").search(
                 [("usage", "=", "internal")], limit=1)
-            vals.setdefault("location_id", loc[0] if loc else None)
+            if not vals.get("location_id"):
+                vals["location_id"] = loc[0] if loc else None
             prod = registry.get("stock.location").search(
                 [("usage", "=", "production")], limit=1)
-            vals.setdefault("location_dest_id",
-                            prod[0] if prod else (loc[0] if loc else None))
+            if not vals.get("location_dest_id"):
+                vals["location_dest_id"] = prod[0] if prod else (loc[0] if loc else None)
         return super().create(vals)
 
     @classmethod
@@ -365,12 +369,14 @@ class StockInventory(BaseModel):
 
     @classmethod
     def _next_name(cls):
-        return f"INV/{cls.search_count([]) + 1:05d}"
+        return cls._next_ref("INV/")
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", cls._next_name())
-        vals.setdefault("date", datetime.date.today().isoformat())
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
+        if not vals.get("date"):
+            vals["date"] = datetime.date.today().isoformat()
         return super().create(vals)
 
     @classmethod
@@ -641,11 +647,12 @@ class StockScrap(BaseModel):
 
     @classmethod
     def _next_name(cls):
-        return f"SCR/{cls.search_count([]) + 1:05d}"
+        return cls._next_ref("SCR/")
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", cls._next_name())
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
         if not vals.get("scrap_location_id"):
             loc = registry.get("stock.location").search(
                 [("usage", "=", "inventory")], limit=1)

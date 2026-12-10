@@ -97,13 +97,14 @@ class PurchaseOrder(BaseModel):
 
     @classmethod
     def _next_name(cls):
-        n = cls.search_count([("name", "ilike", "P")]) + 1
-        return f"P{n:05d}"
+        return cls._next_ref("P")
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", cls._next_name())
-        vals.setdefault("date_order", datetime.date.today().isoformat())
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
+        if not vals.get("date_order"):
+            vals["date_order"] = datetime.date.today().isoformat()
         if not vals.get("company_id"):
             c = registry.get("res.company").search([], limit=1)
             vals["company_id"] = c[0] if c else None

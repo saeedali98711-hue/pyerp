@@ -38,6 +38,16 @@ class PosSession(BaseModel):
     _order = "id desc"
 
     @classmethod
+    def _next_name(cls):
+        return cls._next_ref("SES/")
+
+    @classmethod
+    def create(cls, vals):
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
+        return super().create(vals)
+
+    @classmethod
     def cash_moves(cls, oid):
         """Total cash payments in this session."""
         total = 0.0
@@ -106,12 +116,14 @@ class PosOrder(BaseModel):
 
     @classmethod
     def _next_name(cls):
-        return f"POS/{cls.search_count([]) + 1:05d}"
+        return cls._next_ref("POS/")
 
     @classmethod
     def create(cls, vals):
-        vals.setdefault("name", cls._next_name())
-        vals.setdefault("date_order", datetime.datetime.now().isoformat(timespec="seconds"))
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
+        if not vals.get("date_order"):
+            vals["date_order"] = datetime.datetime.now().isoformat(timespec="seconds")
         return super().create(vals)
 
     @classmethod
