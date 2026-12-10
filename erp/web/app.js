@@ -384,6 +384,7 @@ function renderSidebar(app) {
 
 function menuKey(m) { return m.report ? ("report:" + m.report) : (m.import ? "import" : (m.plan ? "plan" : (m.model + JSON.stringify(m.domain || [])))); }
 let currentMenuKey = null;
+let currentMenuObj = null;
 
 /* ---------- Views ---------- */
 function openApp(appId) {
@@ -738,10 +739,12 @@ async function openImport() {
   };
   wrap.appendChild(btn);
   async function updateHint() {
-    const fields = await rpc(modelSel.value, "fields_get");
-    const keys = Object.keys(fields).filter(k => !["id","active"].includes(k)).slice(0, 8);
-    hint.textContent = "الحقول المقترحة: " + keys.join(", ");
-    if (!ta.value) ta.value = keys.join(",") + "\n";
+    try {
+      const fields = await rpc(modelSel.value, "fields_get");
+      const keys = Object.keys(fields).filter(k => !["id","active"].includes(k)).slice(0, 8);
+      hint.textContent = "الحقول المقترحة: " + keys.join(", ");
+      if (!ta.value) ta.value = keys.join(",") + "\n";
+    } catch (e) { toast(e.message || String(e), true); }
   }
   modelSel.onchange = updateHint;
   updateHint();
@@ -887,6 +890,7 @@ async function openList(menu) {
   if (menu.plan) return openPlan();
   currentModel = menu.model;
   currentMenuKey = menuKey(menu);
+  currentMenuObj = menu;
   renderSidebar(APPS.find(a => a.id === currentApp));
   const content = document.getElementById("content");
   content.innerHTML = "";
@@ -937,16 +941,14 @@ async function openList(menu) {
   filterSelect.onchange = async () => {
     const fid = filterSelect.value;
     if (!fid) return;
-    const filters = await rpc("ir.filters", "read", [[parseInt(fid)]]);
-    if (filters.length) {
-      const f = filters[0];
-      domain = JSON.parse(f.domain);
-      // Apply context and sort if needed
-      if (f.context) {
-        // Context could be used for default values etc.
+    try {
+      const filters = await rpc("ir.filters", "read", [[parseInt(fid)]]);
+      if (filters.length) {
+        const f = filters[0];
+        domain = typeof f.domain === "string" ? JSON.parse(f.domain) : (f.domain || []);
+        load();
       }
-      load();
-    }
+    } catch (e) { toast(e.message || String(e), true); }
     filterSelect.value = "";
   };
 
@@ -991,7 +993,7 @@ async function openList(menu) {
   expCsv.onclick = () => doExport("export_csv");
   expXlsx.onclick = () => doExport("export_xlsx");
 
-  async function load() {
+  async function load() { try {
     const term = search.value.trim();
     let dom = domain.slice();
     if (term) {
@@ -1025,6 +1027,7 @@ async function openList(menu) {
     else if (view === "calendar") renderCalendar(viewWrap, menu, fields, recs, display);
     else if (view === "pivot") renderPivot(viewWrap, menu, fields, recs, display);
     else renderTable(viewWrap, menu, fields, recs, display);
+    } catch (e) { toast(e.message || String(e), true); }
   }
   search.oninput = debounce(() => { page = 1; load(); }, 250);
   load();
@@ -1123,7 +1126,7 @@ async function bulkDelete(model) {
     await rpc(model, "unlink", [ids]);
     toast(`تم حذف ${ids.length} سجل ✔`);
     clearSelection();
-    if (currentMenuKey) openList(findMenuByModel(model));
+    refreshCurrentList(model);
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1146,23 +1149,31 @@ async function bulkExport(model, format) {
 
 async function bulkChangeState(model) {
   const ids = getSelectedIds();
-  if (!ids.length) return;
-  const cls = registry.get ? registry.get(model) : null;
-  // Get available states from model
-  const fields = await rpc(model, "fields_get");
-  const stateField = fields.state;
-  if (!stateField || !stateField.selection) { toast("لا يوجد حقل حالة", true); return; }
-  const states = stateField.selection.map(([v, l]) => ({ value: v, label: l }));
-  const sel = prompt("اختر الحالة:\n" + states.map(s => `${s.value}: ${s.label}`).join("\n"));
-  if (!sel) return;
-  const valid = states.find(s => s.value === sel);
-  if (!valid) { toast("حالة غير صالحة", true); return; }
+  if (!ids.length) { toast("اختر سجلاً واحداً على الأقل", true); return; }
   try {
-    await rpc(model, "write", [ids, { state: sel }]);
+    const fields = await rpc(model, "fields_get");
+    const stateField = fields.state;
+    if (!stateField || !stateField.selection) { toast("لا يوجد حقل حالة", true); return; }
+    const states = stateField.selection.map(([v, l]) => ({ value: v, label: l }));
+    const selRaw = prompt("اختر الحالة (اكتب الكود أو الاسم):\n" + states.map(s => `${s.value}: ${s.label}`).join("\n"));
+    if (selRaw == null) return;
+    const sel = String(selRaw).trim();
+    if (!sel) return;
+    const valid = states.find(s => s.value === sel || s.label === sel);
+    if (!valid) { toast("حالة غير صالحة", true); return; }
+    await rpc(model, "write", [ids, { state: valid.value }]);
     toast(`تم تحديث الحالة لـ ${ids.length} سجل ✔`);
     clearSelection();
-    if (currentMenuKey) openList(findMenuByModel(model));
-  } catch (e) { toast(e.message, true); }
+    refreshCurrentList(model);
+  } catch (e) { toast(e.message || String(e), true); }
+}
+
+function refreshCurrentList(model) {
+  if (!currentMenuKey) return;
+  const menu = (currentMenuObj && currentMenuObj.model === model)
+    ? currentMenuObj
+    : (findMenuByModel(model) || { model, title: modelTitle(model) });
+  openList(menu);
 }
 
 function findMenuByModel(model) {
@@ -1497,7 +1508,7 @@ async function openForm(model, id, menu) {
   if (model === "account.bank.statement" && id) {
     foot.appendChild(el("button", { class: "btn", onclick: () => {
       const txt = prompt("الصق نص MT940:");
-      if (txt) rpc("account.bank.statement", "action_parse_mt940", [id, txt]).then(() => toast("تم الاستيراد"));
+      if (txt) rpc("account.bank.statement", "action_parse_mt940", [id, txt]).then(() => toast("تم الاستيراد")).catch(e => toast(e.message || String(e), true));
     } }, "استيراد"));
   }
   if (model && id) {
@@ -1505,17 +1516,17 @@ async function openForm(model, id, menu) {
   }
   if (model === "account.move" && id) {
     foot.appendChild(el("button", { class: "btn", onclick: () => {
-      rpc("account.move", "action_export_csv", []).then(c => downloadBase64("invoices.csv", btoa(unescape(encodeURIComponent(c))), "text/csv"));
+      rpc("account.move", "action_export_csv", []).then(c => downloadBase64("invoices.csv", btoa(unescape(encodeURIComponent(c))), "text/csv")).catch(e => toast(e.message || String(e), true));
     } }, "CSV"));
   }
   if (model === "contract.recurring") {
     foot.appendChild(el("button", { class: "btn", onclick: () => {
-      rpc("contract.recurring", "action_run_due", []).then(n => toast("فواتير مستحقة: " + n));
+      rpc("contract.recurring", "action_run_due", []).then(n => toast("فواتير مستحقة: " + n)).catch(e => toast(e.message || String(e), true));
     } }, "توليد المستحقة"));
   }
   if (model === "account.move" && id) {
     foot.appendChild(el("button", { class: "btn", onclick: () => {
-      rpc("account.move", "action_zatca_submit", [id]).then(() => toast("تم توليد واعتماد ZATCA"));
+      rpc("account.move", "action_zatca_submit", [id]).then(() => toast("تم توليد واعتماد ZATCA")).catch(e => toast(e.message || String(e), true));
     } }, "ZATCA QR"));
   }
   if (model === "shipping.shipment" && id && rec.tracking) {
@@ -1524,7 +1535,7 @@ async function openForm(model, id, menu) {
         const c = rs && rs[0];
         const url = (c && c.tracking_url ? c.tracking_url : "https://www.google.com/search?q=") + rec.tracking;
         window.open(url, "_blank");
-      });
+      }).catch(e => toast(e.message || String(e), true));
     } }, "🛶 تتبع"));
   }
   if (model === "res.partner" && id) {
@@ -1985,7 +1996,7 @@ function fillProductOptions(inp, selected, after) {
       const nw = el("option", { value: "__new__" }, "➕ منتج جديد…");
       inp.appendChild(nw);
     });
-  inp.onchange = async () => {
+  inp.onchange = async () => { try {
     if (inp.dataset.lineField === "product_lot_id" && inp.value) {
       const lr = (await rpc("stock.lot", "read", [parseInt(inp.value)]))[0];
       const exp = tr._inputs.expiration_date;
@@ -2003,7 +2014,7 @@ function fillProductOptions(inp, selected, after) {
       } else { inp.value = ""; }
     }
     if (after) after();
-  };
+  } catch (e) { toast(e.message || String(e), true); } };
 }
 
 function addLine(tbody, cols, o2mName, existing) {
@@ -2029,7 +2040,7 @@ function addLine(tbody, cols, o2mName, existing) {
             inp.appendChild(o);
           });
         });
-      inp.onchange = async () => {
+      inp.onchange = async () => { try {
         const box = inp.closest("tr")._inputs;
         if (inp.value) {
           const lr = (await rpc("stock.lot", "read", [parseInt(inp.value)]))[0];
@@ -2039,7 +2050,7 @@ function addLine(tbody, cols, o2mName, existing) {
           if (box.expiration_date) box.expiration_date.value = "";
           if (box.production_date) box.production_date.value = "";
         }
-      };
+      } catch (e) { toast(e.message || String(e), true); } };
     } else if (fname === "tax_id") {
       inp = el("select");
       inp.appendChild(el("option", { value: "" }, "بدون"));
