@@ -283,6 +283,62 @@ class IrAttachment(BaseModel):
 def setup():
     # seed default data on first run
     from erp import db
+    import json
+
+    def _rights(write_models, read_models=(), no_unlink=()):
+        out = {}
+        for m in read_models:
+            out[m] = {"read": True, "write": False, "create": False,
+                      "unlink": False}
+        for m in write_models:
+            out[m] = {"read": True, "write": True, "create": True,
+                      "unlink": m not in no_unlink}
+        return out
+
+    _common_read = ["res.company", "res.currency", "res.country",
+                    "account.report", "mail.activity.type"]
+    _common_write = ["mail.message", "mail.activity", "ir.attachment"]
+    _templates = {
+        "محاسب": _rights(
+            ["account.account", "account.journal", "account.tax",
+             "account.move", "account.move.line", "account.payment",
+             "account.bank.statement", "account.bank.statement.line",
+             "account.fiscal.position", "account.analytic.account",
+             "account.full.reconcile", "account.bank",
+             "sale.order", "sale.order.line",
+             "purchase.order", "purchase.order.line",
+             "res.partner", "contract.contract", "contract.recurring",
+             "payment.transaction", "shipping.shipment"]
+            + _common_write,
+            ["product.product", "product.template", "product.category",
+             "product.uom", "stock.picking", "stock.move", "stock.quant",
+             "stock.location", "mrp.production", "report.consolidated",
+             "stock.report", "ir.filters"] + _common_read,
+            no_unlink=["account.move", "account.move.line",
+                       "account.payment", "account.bank.statement"]),
+        "أمين مخزن": _rights(
+            ["stock.warehouse", "stock.location", "stock.lot",
+             "stock.quant", "stock.move", "stock.picking",
+             "stock.inventory", "stock.inventory.line", "stock.scrap",
+             "stock.reordering.rule", "stock.putaway.rule", "stock.route",
+             "stock.rule", "product.product", "product.template",
+             "product.category", "mrp.production", "mrp.production.line",
+             "mrp.bom", "mrp.bom.line", "mrp.workcenter",
+             "mrp.routing.step", "mrp.workorder", "quality.check",
+             "quality.inspection", "maintenance.equipment",
+             "maintenance.request"] + _common_write,
+            ["stock.valuation", "stock.cost.layer", "stock.report",
+             "sale.order", "sale.order.line", "purchase.order",
+             "purchase.order.line", "res.partner", "ir.filters"]
+            + _common_read),
+        "كاشير": _rights(
+            ["pos.config", "pos.session", "pos.order", "pos.order.line",
+             "pos.payment", "res.partner"] + _common_write,
+            ["product.product", "product.template", "product.category",
+             "product.uom", "stock.quant", "stock.location",
+             "account.move", "sale.order", "ir.filters"] + _common_read,
+            no_unlink=["pos.order", "pos.session"]),
+    }
     if not ResCompany.search([], limit=1):
         cur = db.query_one("SELECT name FROM res_currency LIMIT 1")
         if not cur:
@@ -320,6 +376,13 @@ def setup():
         admin = ResUser.search([("login", "=", "admin")], limit=1)
         if admin:
             ResUser.write(admin[0], {"groups": [g_admin]})
+    for _gname, _rights_map in _templates.items():
+        _gids = ResGroups.search([("name", "=", _gname)])
+        if _gids:
+            _g = ResGroups.read(_gids[0], load=False)[0]
+            if not (_g.get("model_access") or "").strip():
+                ResGroups.write(_gids[0], {
+                    "model_access": json.dumps(_rights_map, ensure_ascii=False)})
     # migrate any legacy plaintext passwords to hashed
     for u in ResUser.search([], limit=1000):
         rec = ResUser.read(u, load=False)[0]

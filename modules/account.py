@@ -70,6 +70,29 @@ class AccountMoveLine(BaseModel):
     date_maturity = f.Date(string="تاريخ الاستحقاق")
     full_reconcile_id = f.Many2one("account.full.reconcile", string="التسوية")
 
+    @classmethod
+    def _check_move_open(cls, ids):
+        if isinstance(ids, int):
+            ids = [ids]
+        Move = registry.get("account.move")
+        for lid in ids:
+            ln = cls.read(lid, load=False)
+            if not ln or not ln[0].get("move_id"):
+                continue
+            mv = Move.read(ln[0]["move_id"], load=False)
+            if mv and mv[0].get("state") == "posted":
+                raise ValueError("لا يمكن تعديل بنود قيد مرحّل")
+
+    @classmethod
+    def write(cls, ids, vals):
+        cls._check_move_open(ids)
+        return super().write(ids, vals)
+
+    @classmethod
+    def unlink(cls, ids):
+        cls._check_move_open(ids)
+        return super().unlink(ids)
+
 
 class AccountAnalyticAccount(BaseModel):
     """Analytic account (مركز تحليلي) for cost/revenue distribution."""
@@ -127,6 +150,24 @@ class AccountMove(BaseModel):
         return super().create(vals)
 
     @classmethod
+    def write(cls, ids, vals):
+        if isinstance(ids, int):
+            ids = [ids]
+        for r in cls.read(ids, load=False):
+            if r.get("state") == "posted":
+                raise ValueError("لا يمكن تعديل قيد مرحّل، أنشئ قيداً عكسياً بدلاً من ذلك")
+        return super().write(ids, vals)
+
+    @classmethod
+    def unlink(cls, ids):
+        if isinstance(ids, int):
+            ids = [ids]
+        for r in cls.read(ids, load=False):
+            if r.get("state") == "posted":
+                raise ValueError("لا يمكن حذف قيد مرحّل")
+        return super().unlink(ids)
+
+    @classmethod
     def action_export_csv(cls):
         import csv, io
         buf = io.StringIO()
@@ -145,14 +186,14 @@ class AccountMove(BaseModel):
         import base64
         r = cls.read(oid, load=False)[0]
         payload = "1|{}|{}|{}|0".format(r.get("name") or "", r.get("date") or "",
-                                        r.get("amount_total") or 0)
-        cls.write(oid, {"zatca_qr": base64.b64encode(payload.encode("utf-8")).decode("ascii")})
+                                         r.get("amount_total") or 0)
+        super().write(oid, {"zatca_qr": base64.b64encode(payload.encode("utf-8")).decode("ascii")})
         return True
 
     @classmethod
     def action_zatca_submit(cls, oid):
         cls.action_zatca(oid)
-        cls.write(oid, {"zatca_status": "submitted"})
+        super().write(oid, {"zatca_status": "submitted"})
         return True
 
     @classmethod
@@ -190,8 +231,38 @@ class AccountMove(BaseModel):
 
     @classmethod
     def action_cancel(cls, oid):
-        cls.write(oid, {"state": "draft"})
+        r = cls.read(oid, load=False)[0]
+        if r.get("state") == "posted":
+            raise ValueError("لا يمكن إلغاء قيد مرحّل، أنشئ قيداً عكسياً بدلاً من ذلك")
         return True
+
+    @classmethod
+    def action_reverse(cls, oid):
+        orig = cls.read(oid, load=False)[0]
+        if orig.get("state") != "posted":
+            raise ValueError("يمكن عكس القيود المرحّلة فقط")
+        Line = registry.get("account.move.line")
+        rev_id = cls.create({
+            "name": cls._next_ref("REV/"),
+            "journal_id": orig["journal_id"],
+            "partner_id": orig["partner_id"],
+            "company_id": orig.get("company_id"),
+            "date": datetime.date.today().isoformat(),
+            "ref": orig.get("name"),
+            "state": "posted",
+            "amount_total": -(orig.get("amount_total") or 0),
+        })
+        for lid in Line.search([("move_id", "=", oid)]):
+            ln = Line.read(lid, load=False)[0]
+            Line.create({"move_id": rev_id, "account_id": ln["account_id"],
+                         "partner_id": ln["partner_id"],
+                         "analytic_id": ln.get("analytic_id"),
+                         "name": ln["name"], "debit": ln["credit"] or 0.0,
+                         "credit": ln["debit"] or 0.0,
+                         "date_maturity": ln.get("date_maturity")})
+        if orig["partner_id"]:
+            registry.get("res.partner").update_stats(orig["partner_id"])
+        return rev_id
 
 
 class AccountPayment(BaseModel):
@@ -208,12 +279,59 @@ class AccountPayment(BaseModel):
     state = f.Selection(
         [("draft", "مسودة"), ("posted", "مُرحّل")],
         string="الحالة", default="draft")
+    move_id = f.Many2one("account.move", string="القيد المحاسبي")
     _order = "id desc"
 
     @classmethod
     def action_post(cls, oid):
-        cls.write(oid, {"state": "posted"})
         pay = cls.read(oid, load=False)[0]
+        if pay.get("state") == "posted":
+            raise ValueError("الدفعة مرحّلة مسبقاً")
+        amount = round(pay.get("amount") or 0, 2)
+        if amount <= 0:
+            raise ValueError("مبلغ الدفعة يجب أن يكون أكبر من صفر")
+        Move = registry.get("account.move")
+        Line = registry.get("account.move.line")
+        Acc = registry.get("account.account")
+        journal = None
+        jtype = "cash"
+        if pay.get("journal_id"):
+            j = registry.get("account.journal").read(pay["journal_id"], load=False)
+            if j:
+                journal = pay["journal_id"]
+                jtype = j[0].get("type") or "cash"
+        cash_code = "1010" if jtype == "bank" else "1000"
+        cash = Acc.search([("code", "=", cash_code)], limit=1) \
+            or Acc.search([("code", "=", "1000")], limit=1)
+        inbound = pay.get("payment_type") == "inbound"
+        partner_code = "1200" if inbound else "2000"
+        partner_acc = Acc.search([("code", "=", partner_code)], limit=1)
+        if not cash or not partner_acc:
+            raise ValueError("حسابات النقدية أو الشريك غير موجودة في شجرة الحسابات")
+        mv = Move.create({
+            "name": Move._next_ref("PAYIN/" if inbound else "PAYOUT/"),
+            "journal_id": journal or Move._ensure_journal(),
+            "partner_id": pay["partner_id"],
+            "date": pay.get("date") or datetime.date.today().isoformat(),
+            "ref": pay.get("name"),
+            "state": "posted",
+            "amount_total": amount,
+        })
+        if inbound:
+            Line.create({"move_id": mv, "account_id": cash[0],
+                         "partner_id": pay["partner_id"], "name": "تحصيل دفعة",
+                         "debit": amount})
+            Line.create({"move_id": mv, "account_id": partner_acc[0],
+                         "partner_id": pay["partner_id"], "name": "تحصيل دفعة",
+                         "credit": amount})
+        else:
+            Line.create({"move_id": mv, "account_id": partner_acc[0],
+                         "partner_id": pay["partner_id"], "name": "سداد دفعة",
+                         "debit": amount})
+            Line.create({"move_id": mv, "account_id": cash[0],
+                         "partner_id": pay["partner_id"], "name": "سداد دفعة",
+                         "credit": amount})
+        cls.write(oid, {"state": "posted", "move_id": mv})
         if pay["partner_id"]:
             registry.get("res.partner").update_stats(pay["partner_id"])
         return True
@@ -302,10 +420,20 @@ class AccountReport(BaseModel):
     name = f.Char(string="العنوان")
 
     @classmethod
+    def _move_posted(cls, move_id, cache):
+        if move_id not in cache:
+            mv = registry.get("account.move").read(move_id, load=False) if move_id else []
+            cache[move_id] = bool(mv) and mv[0].get("state") == "posted"
+        return cache[move_id]
+
+    @classmethod
     def _balance(cls, account_id):
         deb = cred = 0.0
+        cache = {}
         for lid in registry.get("account.move.line").search([("account_id", "=", account_id)]):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
+            if not cls._move_posted(ln.get("move_id"), cache):
+                continue
             deb += ln["debit"] or 0
             cred += ln["credit"] or 0
         return deb, cred
@@ -375,17 +503,25 @@ class AccountReport(BaseModel):
         if account_id:
             domain.append(("account_id", "=", account_id))
         out = []
+        cache = {}
+        running = {}
         for lid in registry.get("account.move.line").search(domain, order="id"):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
+            if not cls._move_posted(ln.get("move_id"), cache):
+                continue
             acc = registry.get("account.account").read(ln["account_id"], load=False)[0]
             partner = ""
             if ln["partner_id"]:
                 partner = registry.get("res.partner").read(ln["partner_id"], load=False)[0]["name"]
+            mv = registry.get("account.move").read(ln["move_id"], load=False)[0] \
+                if ln.get("move_id") else {}
+            aid = ln["account_id"]
+            running[aid] = running.get(aid, 0.0) + (ln["debit"] or 0) - (ln["credit"] or 0)
             out.append({
-                "date": ln["date_maturity"] or "",
+                "date": mv.get("date") or "",
                 "account": acc["name"], "partner": partner, "ref": ln["name"],
                 "debit": ln["debit"], "credit": ln["credit"],
-                "balance": round((ln["debit"] or 0) - (ln["credit"] or 0), 2),
+                "balance": round(running[aid], 2),
             })
         return out
 
@@ -488,6 +624,8 @@ class AccountReport(BaseModel):
             if not mv:
                 continue
             mv = mv[0]
+            if mv.get("state") != "posted":
+                continue
             d = (mv["date"] or "")[:7]
             if d in cf:
                 cf[d][0] += ln["debit"] or 0
@@ -672,9 +810,14 @@ class AccountReport(BaseModel):
         ar = registry.get("account.account").search([("code", "=", "1200")], limit=1)
         if not ar:
             return []
+        _cache = {}
         for lid in registry.get("account.move.line").search(
                 [("account_id", "=", ar[0])]):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
+            if not cls._move_posted(ln.get("move_id"), _cache):
+                continue
+            if ln.get("full_reconcile_id"):
+                continue
             due = ln["date_maturity"]
             if not due:
                 buckets["current"] += ln["debit"] - ln["credit"]

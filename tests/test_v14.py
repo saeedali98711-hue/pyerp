@@ -7,8 +7,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import erp.db as db
+from erp import api
 from erp import loader
-from erp.orm import registry
+from erp.orm import BaseModel, registry
 
 
 def setUpModule():
@@ -94,6 +95,193 @@ class V14Test(unittest.TestCase):
         rec = registry.get("sale.order").read([so])[0]
         self.assertTrue(rec["invoice_id"])
         registry.get("sale.order").unlink([so])
+
+
+class SecurityAccountingTest(unittest.TestCase):
+    def setUp(self):
+        self.Partner = registry.get("res.partner")
+        self.Group = registry.get("res.groups")
+        self.User = registry.get("res.users")
+        self.Move = registry.get("account.move")
+        self.Line = registry.get("account.move.line")
+        self.Acc = registry.get("account.account")
+        self.partner = self.Partner.create({"name": "secaudit", "customer": True})
+        j = registry.get("account.journal").search([], limit=1)
+        self.journal = j[0] if j else registry.get("account.journal").create(
+            {"name": "test", "code": "TST", "type": "general"})
+
+    def _acc(self, code, name, utype="asset"):
+        found = self.Acc.search([("code", "=", code)], limit=1)
+        if found:
+            return found[0]
+        return self.Acc.create({"code": code, "name": name, "user_type": utype})
+
+    def _user(self, login, group_vals=None):
+        vals = {"name": login, "login": login, "password": "Audit12345"}
+        gid = None
+        if group_vals is not None:
+            gid = self.Group.create(group_vals)
+            vals["groups"] = [gid]
+        uid = self.User.create(vals)
+        return uid, gid, {"user_id": uid, "login": login}
+
+    def _force_delete_move(self, mv):
+        db.execute('DELETE FROM "account_move_line" WHERE move_id = ?', [mv])
+        db.execute('DELETE FROM "account_move" WHERE id = ?', [mv])
+
+    def test_default_deny_and_custom_gate(self):
+        import json
+        ma = {"account.move": {"read": True, "write": False,
+                               "create": True, "unlink": False},
+              "account.report": {"read": True, "write": False,
+                                  "create": False, "unlink": False}}
+        uid, gid, session = self._user(
+            "sec_a", {"name": "__sec_a__", "model_access": json.dumps(ma)})
+        try:
+            self.assertTrue(api._can(session, "account.move", "read"))
+            self.assertFalse(api._can(session, "account.move", "write"))
+            self.assertFalse(api._can(session, "res.users", "read"))
+            self.assertFalse(api._can(session, "account.move", "action_post"))
+            self.assertTrue(api._can(session, "account.report", "trial_balance"))
+            self.assertFalse(api._can(None, "account.move", "read"))
+        finally:
+            self.User.unlink([uid])
+            self.Group.unlink([gid])
+
+    def test_record_rule_and_field_deny_on_write(self):
+        import json
+        ma = {"account.move": {"read": True, "write": True,
+                               "create": True, "unlink": False}}
+        uid, gid, session = self._user(
+            "sec_b", {"name": "__sec_b__", "model_access": json.dumps(ma),
+                      "field_access": json.dumps({"account.move": {"ref": "hide"}})})
+        mv = self.Move.create({"journal_id": self.journal,
+                               "partner_id": self.partner, "ref": "orig"})
+        rule_model = registry.get("record.rule")
+        rule = rule_model.create({
+            "name": "__sec_rule__", "model": "account.move",
+            "domain": '[["id", "=", 999999]]', "global_rule": True,
+            "groups": [gid]})
+        try:
+            found = api.call_kw("account.move", "search", [[]], {}, session)
+            self.assertNotIn(mv, found)
+            read_back = api.call_kw("account.move", "read", [[mv]], {}, session)
+            self.assertEqual(read_back, [])
+            rule_model.unlink([rule])
+            api.call_kw("account.move", "write",
+                        [[mv], {"ref": "hacked", "date": "2026-01-02"}], {}, session)
+            rec = self.Move.read([mv], load=False)[0]
+            self.assertEqual(rec["ref"], "orig")
+            self.assertEqual(rec["date"], "2026-01-02")
+        finally:
+            try:
+                rule_model.unlink([rule])
+            except Exception:
+                pass
+            self.Move.unlink([mv])
+            self.User.unlink([uid])
+            self.Group.unlink([gid])
+
+    def test_reports_posted_only(self):
+        cash = self._acc("9100", "sec cash")
+        rev = self._acc("9200", "sec rev", "income")
+        before = registry.get("account.report")._balance(cash)
+        mv = self.Move.create({"journal_id": self.journal,
+                               "partner_id": self.partner,
+                               "amount_total": 777})
+        self.Line.create({"move_id": mv, "account_id": cash, "debit": 777})
+        self.assertEqual(registry.get("account.report")._balance(cash), before)
+        self.Line.create({"move_id": mv, "account_id": rev, "credit": 777})
+        self.Move.action_post(mv)
+        after = registry.get("account.report")._balance(cash)
+        self.assertEqual(round(after[0] - before[0], 2), 777.0)
+        self._force_delete_move(mv)
+
+    def test_posted_immutable_and_reverse(self):
+        cash = self._acc("9100", "sec cash")
+        rev = self._acc("9200", "sec rev", "income")
+        mv = self.Move.create({"journal_id": self.journal,
+                               "partner_id": self.partner,
+                               "amount_total": 100})
+        l1 = self.Line.create({"move_id": mv, "account_id": cash, "debit": 100})
+        l2 = self.Line.create({"move_id": mv, "account_id": rev, "credit": 100})
+        self.Move.action_post(mv)
+        with self.assertRaises(ValueError):
+            self.Move.write([mv], {"ref": "x"})
+        with self.assertRaises(ValueError):
+            self.Move.unlink([mv])
+        with self.assertRaises(ValueError):
+            self.Line.write([l1], {"debit": 1})
+        with self.assertRaises(ValueError):
+            self.Move.action_cancel(mv)
+        rev_id = self.Move.action_reverse(mv)
+        rlines = self.Line.search([("move_id", "=", rev_id)])
+        deb = sum(self.Line.read([x], load=False)[0]["debit"] or 0 for x in rlines)
+        cred = sum(self.Line.read([x], load=False)[0]["credit"] or 0 for x in rlines)
+        self.assertEqual((deb, cred), (100.0, 100.0))
+        self._force_delete_move(rev_id)
+        self._force_delete_move(mv)
+
+    def test_payment_posts_balanced_journal(self):
+        cash = self._acc("1000", "النقدية")
+        ar = self._acc("1200", "العملاء (مدينون)")
+        journals = registry.get("account.journal")
+        jc = journals.search([("type", "=", "cash")], limit=1) or \
+            journals.search([], limit=1)
+        Pay = registry.get("account.payment")
+        before = registry.get("account.report")._balance(cash)
+        pay = Pay.create({"partner_id": self.partner, "journal_id": jc[0],
+                          "amount": 250, "payment_type": "inbound",
+                          "date": "2026-12-01"})
+        Pay.action_post(pay)
+        rec = Pay.read([pay], load=False)[0]
+        self.assertEqual(rec["state"], "posted")
+        self.assertTrue(rec["move_id"])
+        deb = cred = 0.0
+        for lid in self.Line.search([("move_id", "=", rec["move_id"])]):
+            ln = self.Line.read([lid], load=False)[0]
+            deb += ln["debit"] or 0
+            cred += ln["credit"] or 0
+        self.assertEqual((deb, cred), (250.0, 250.0))
+        after = registry.get("account.report")._balance(cash)
+        self.assertEqual(round(after[0] - before[0], 2), 250.0)
+        self._force_delete_move(rec["move_id"])
+        Pay.unlink([pay])
+
+    def test_audit_redacts_password(self):
+        ga = self.Group.create({"name": "__sec_admin__", "menu_access": "all"})
+        admin_id = self.User.create({"name": "secadmin", "login": "secadmin",
+                                     "password": "Admin12345",
+                                     "groups": [ga]})
+        target_id = self.User.create({"name": "sectarget", "login": "sectarget",
+                                      "password": "Target12345"})
+        try:
+            api.call_kw("res.users", "write",
+                        [[target_id], {"password": "Newpass123"}],
+                        {}, {"user_id": admin_id, "login": "secadmin"})
+            logs = registry.get("audit.log").search(
+                [("model", "=", "res.users"), ("action", "=", "write")])
+            datas = [registry.get("audit.log").read([x], load=False)[0].get("data") or ""
+                     for x in logs]
+            self.assertTrue(any("Newpass123" not in d for d in datas))
+            self.assertFalse(any("Newpass123" in d for d in datas))
+        finally:
+            self.User.unlink([target_id])
+            self.User.unlink([admin_id])
+            self.Group.unlink([ga])
+
+    def test_seeded_role_template_fill(self):
+        from modules import base as basemod
+        existing = self.Group.search([("name", "=", "محاسب")])
+        created_here = None
+        if not existing:
+            created_here = self.Group.create({"name": "محاسب"})
+        basemod.setup()
+        gid = self.Group.search([("name", "=", "محاسب")])[0]
+        rec = self.Group.read([gid], load=False)[0]
+        self.assertIn("account.move", rec.get("model_access") or "")
+        if created_here:
+            self.Group.unlink([created_here])
 
 
 if __name__ == "__main__":

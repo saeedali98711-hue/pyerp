@@ -3,6 +3,7 @@
 Run:  py -m unittest discover -s tests -v
   or: run-tests.bat
 """
+import json
 import os
 import sys
 import tempfile
@@ -90,8 +91,13 @@ class CoreTest(unittest.TestCase):
         c2 = Company.create({"name": "شركة ب"})
         p1 = Pos.create({"name": "ك1", "company_id": 1})
         p2 = Pos.create({"name": "ك2", "company_id": c2})
+        gid = registry.get("res.groups").create({
+            "name": "__iso__",
+            "model_access": json.dumps(
+                {"pos.config": {"read": True, "write": False,
+                                "create": False, "unlink": False}})})
         uid = User.create({"name": "م", "login": "iso", "password": "Passw0rd",
-                           "company_id": c2})
+                           "company_id": c2, "groups": [gid]})
         token = api._new_session(User.read([uid], load=False)[0])
         session = api._session_user(token)
         seen = api.call_kw("pos.config", "search", [[]], {}, session)

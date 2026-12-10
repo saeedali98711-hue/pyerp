@@ -99,18 +99,28 @@ def _model_rights(session):
 
 
 _METHOD_INDEX = {"read": 0, "write": 1, "create": 2, "unlink": 3}
+_READONLY_CUSTOM_PREFIXES = ("get_", "is_", "check_", "trial_", "profit_",
+                             "balance_", "general_", "cash_", "aging",
+                             "dashboard", "home", "analytics", "by_",
+                             "name_search", "display_for", "fields_get",
+                             "search", "read_", "totp_now", "totp_verify")
 
 
 def _can(session, model, method):
+    if not session:
+        return False
     if _is_admin(session):
         return True
     rights = _model_rights(session)
-    if model not in rights:
-        return True
+    entry = rights.get(model)
+    if entry is None:
+        return False
     idx = _METHOD_INDEX.get(method)
-    if idx is None:
-        return True
-    return rights[model][idx]
+    if idx is not None:
+        return entry[idx]
+    if method.startswith(_READONLY_CUSTOM_PREFIXES):
+        return entry[0]
+    return entry[1]
 
 
 def _audit(session, action, model, ids, data=None):
@@ -122,6 +132,9 @@ def _audit(session, action, model, ids, data=None):
             ids_s = ",".join(str(i) for i in ids)
         else:
             ids_s = str(ids)
+        if isinstance(data, dict):
+            data = {k: v for k, v in data.items()
+                    if k not in ("password", "totp_secret")}
         A.create({
             "user_id": session["user_id"],
             "action": action,
@@ -150,11 +163,11 @@ def _session_user_rec(session):
 
 def _is_admin(session):
     if not session:
-        return True
+        return False
     Group = registry.get("res.groups")
     rec = _session_user_rec(session)
     if not rec or Group is None:
-        return True
+        return False
     for gid in rec.get("groups") or []:
         g = Group.read([gid], load=False)[0]
         if (g.get("menu_access") or "").strip() == "all":
@@ -259,6 +272,20 @@ def _allowed_ids(model, base_domain, session):
     return allowed
 
 
+def _restrict_ids(model, ids, session):
+    """Filter ids by company scope and record rules (read/write/unlink)."""
+    cls = registry.get(model)
+    out = list(ids or [])
+    if not _is_admin(session) and cls is not None \
+            and "company_id" in cls._fields and model not in _COMPANY_EXEMPT:
+        allowed = set(cls.search(_scope_domain(model, [], session)))
+        out = [i for i in out if i in allowed]
+    allowed = _allowed_ids(model, [], session)
+    if allowed is not None:
+        out = [i for i in out if i in allowed]
+    return out
+
+
 def call_kw(model, method, args, kwargs, session=None):
     """Dispatch a call to a model method (generic or custom)."""
     cls = _get_model(model)
@@ -278,10 +305,7 @@ def call_kw(model, method, args, kwargs, session=None):
         _audit(session, "create", model, new_id, vals)
         return new_id
     if method == "read":
-        ids = args[0]
-        if not _is_admin(session) and "company_id" in cls._fields:
-            allowed = set(cls.search(_scope_domain(model, [], session)))
-            ids = [i for i in ids if i in allowed]
+        ids = _restrict_ids(model, args[0], session)
         fields = kwargs.get("fields")
         recs = cls.read(ids)
         if fields:
@@ -308,20 +332,17 @@ def call_kw(model, method, args, kwargs, session=None):
         ids = args[0]
         if isinstance(ids, int):
             ids = [ids]
-        if not _is_admin(session) and "company_id" in cls._fields:
-            allowed = set(cls.search(_scope_domain(model, [], session)))
-            ids = [i for i in ids if i in allowed]
-        ok = cls.write(ids, args[1])
+        ids = _restrict_ids(model, ids, session)
+        vals = _deny_fields(session, model, dict(args[1]))
+        ok = cls.write(ids, vals)
         _FIELDS_CACHE.pop(model, None)
-        _audit(session, "write", model, ids, args[1])
+        _audit(session, "write", model, ids, vals)
         return ok
     if method == "unlink":
         ids = args[0]
         if isinstance(ids, int):
             ids = [ids]
-        if not _is_admin(session) and "company_id" in cls._fields:
-            allowed = set(cls.search(_scope_domain(model, [], session)))
-            ids = [i for i in ids if i in allowed]
+        ids = _restrict_ids(model, ids, session)
         ok = cls.unlink(ids)
         _audit(session, "unlink", model, ids)
         return ok
@@ -335,11 +356,17 @@ def call_kw(model, method, args, kwargs, session=None):
         _FIELDS_CACHE[model] = out
         return out
     if method == "display_for":
-        return cls.display_for(args[0])
+        return cls.display_for(_restrict_ids(model, args[0], session))
     if method == "name_search":
         term = args[0] if args else ""
-        ids = cls.search([("name", "ilike", term)], limit=kwargs.get("limit", 50)) \
-            if "name" in cls._fields else cls.search([], limit=kwargs.get("limit", 50))
+        if "name" in cls._fields:
+            domain = _scope_domain(model, [("name", "ilike", term)], session)
+        else:
+            domain = _scope_domain(model, [], session)
+        allowed = _allowed_ids(model, domain, session)
+        if allowed is not None:
+            domain = list(domain) + [("id", "in", list(allowed))]
+        ids = cls.search(domain, limit=kwargs.get("limit", 50))
         return cls.display_for(ids)
 
     # custom method on the model
@@ -418,6 +445,8 @@ def dispatch(payload):
         elif method == "import_csv":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            if not _can(session, params.get("model"), "create"):
+                raise ApiError("لا تملك صلاحية الاستيراد على هذا النموذج", 403)
             result = _import_csv(params.get("model"), params.get("csv", ""))
             _audit(session, "import", params.get("model"), None)
         elif method == "ping":
@@ -429,7 +458,13 @@ def dispatch(payload):
         elif method == "read_group":
             if session is None:
                 raise ApiError("Authentication required", 401)
-            result = _read_group(params.get("model"), params.get("domain", []),
+            if not _can(session, params.get("model"), "read"):
+                raise ApiError("لا تملك صلاحية القراءة على هذا النموذج", 403)
+            _domain = _scope_domain(params.get("model"), params.get("domain", []), session)
+            _allowed = _allowed_ids(params.get("model"), _domain, session)
+            if _allowed is not None:
+                _domain = list(_domain) + [("id", "in", list(_allowed))]
+            result = _read_group(params.get("model"), _domain,
                                  params.get("groupby"), params.get("aggregate", []))
         elif method == "global_search":
             if session is None:
@@ -508,19 +543,32 @@ def dispatch(payload):
         elif method == "export_pdf":
             if session is None:
                 raise ApiError("Authentication required", 401)
-            result = _export_pdf(params.get("model"), params.get("domain", []))
+            if not _can(session, params.get("model"), "read"):
+                raise ApiError("لا تملك صلاحية القراءة على هذا النموذج", 403)
+            _domain = _scope_domain(params.get("model"), params.get("domain", []), session)
+            _allowed = _allowed_ids(params.get("model"), _domain, session)
+            if _allowed is not None:
+                _domain = list(_domain) + [("id", "in", list(_allowed))]
+            result = _export_pdf(params.get("model"), _domain)
             _audit(session, "export", params.get("model"), None)
         elif method == "consolidated":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            if not _can(session, params.get("model"), "read"):
+                raise ApiError("لا تملك صلاحية القراءة على هذا النموذج", 403)
             from .orm import registry
             result = registry.get("report.consolidated").compute(
                 params.get("model"), params.get("field", "amount_total"))
         elif method in ("export_csv", "export_xlsx"):
             if session is None:
                 raise ApiError("Authentication required", 401)
+            if not _can(session, params.get("model"), "read"):
+                raise ApiError("لا تملك صلاحية القراءة على هذا النموذج", 403)
             model = params.get("model")
-            domain = params.get("domain", [])
+            domain = _scope_domain(model, params.get("domain", []), session)
+            _allowed = _allowed_ids(model, domain, session)
+            if _allowed is not None:
+                domain = list(domain) + [("id", "in", list(_allowed))]
             fn = _export_csv if method == "export_csv" else _export_xlsx
             result = fn(model, domain)
             _audit(session, "export", model, None)
