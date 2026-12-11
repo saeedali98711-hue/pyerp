@@ -423,6 +423,8 @@ html.dark .rights-head { color: var(--text); }
 .rights-cell { text-align: center; }
 .rights-cell input, .rights-row input[type=checkbox] { width: auto; margin: 0; accent-color: var(--primary); }
 .rights-select { width: 100%; padding: 5px 7px; font-size: 12px; }
+.rights-act { display: none; }
+.perm-search { width: 100%; padding: 9px 12px; margin-bottom: 8px; font-size: 16px; }
 .rights-groups { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .row-select { accent-color: var(--primary); }
 .pt { fill: var(--primary); cursor: pointer; }
@@ -564,8 +566,31 @@ html.dark .rights-head { color: var(--text); }
   .field input, .field select, .field textarea { font-size: 16px; }
   .lines-table input, .lines-table select { font-size: 16px; }
   .login-card input { font-size: 16px; }
-  .rights-table { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .rights-row { min-width: 560px; }
+  .perm-grid { grid-template-columns: 1fr; padding: 8px; gap: 7px; }
+  .perm-item { min-height: 44px; padding: 10px 12px; font-size: 13.5px; }
+  .perm-item input { width: 20px; height: 20px; flex-shrink: 0; }
+  .rights-table {
+    max-height: 52dvh; overflow-y: auto; overflow-x: hidden;
+    border: none; background: transparent; border-radius: 0;
+    -webkit-overflow-scrolling: touch;
+  }
+  .rights-row {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px; margin-bottom: 8px; font-size: 12px;
+  }
+  .rights-head { display: none; }
+  .rights-model { grid-column: 1 / -1; font-weight: 800; font-size: 13.5px; padding: 2px 2px 4px; }
+  .rights-cell {
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+    background: var(--bg-soft); border: 1px solid var(--border);
+    border-radius: 9px; padding: 8px 2px;
+  }
+  .rights-act { display: block; color: var(--muted); font-weight: 700; font-size: 11px; text-align: center; }
+  .rights-cell input[type=checkbox] { width: 22px; height: 22px; }
+  .rights-groups { grid-column: 1 / -1; align-items: stretch; }
+  .rights-groups .rights-act { text-align: right; }
+  .rights-select { font-size: 16px; padding: 9px; }
   .modal-backdrop, .modal-overlay { place-items: end center; padding: 0; }
   .modal, .modal-box {
     width: 100% !important; max-width: 100% !important;

@@ -1815,6 +1815,14 @@ function renderField(model, fname, f, rec) {
     let cur = {};
     try { cur = JSON.parse(val || "{}"); } catch (e) { cur = {}; }
     const table = el("div", { class: "rights-table" });
+    const search = el("input", { type: "text", class: "perm-search", placeholder: "🔍 ابحث عن نموذج… (مثال: فواتير، مخزون)" });
+    search.oninput = () => {
+      const q = search.value.trim();
+      table.querySelectorAll(".rights-row[data-model]").forEach(r => {
+        const name = r.querySelector(".rights-model");
+        r.style.display = (!q || (name && name.textContent.includes(q)) || r.dataset.model.includes(q)) ? "" : "none";
+      });
+    };
     const head = el("div", { class: "rights-row rights-head" }, [
       el("div", {}, "النموذج"),
       el("div", {}, "قراءة"), el("div", {}, "كتابة"),
@@ -1836,14 +1844,14 @@ function renderField(model, fname, f, rec) {
     Object.keys(modelsCache).sort().forEach(m => {
       const row = el("div", { class: "rights-row" }, [el("div", { class: "rights-model" }, DESCR[m] || MODEL_AR[m] || m)]);
       row.dataset.model = m;
-      ["read", "write", "create", "unlink"].forEach(a => {
+      [["read", "قراءة"], ["write", "كتابة"], ["create", "إنشاء"], ["unlink", "حذف"]].forEach(([a, actLabel]) => {
         const cb = el("input", { type: "checkbox" });
         cb.dataset.model = m; cb.dataset.act = a;
         cb.checked = !!(cur[m] && cur[m][a]);
         cb.onchange = sync;
-        row.appendChild(el("div", { class: "rights-cell" }, cb));
+        row.appendChild(el("div", { class: "rights-cell" }, [cb, el("span", { class: "rights-act" }, actLabel)]));
       });
-      row.appendChild(el("div", { class: "rights-cell rights-groups" }, "—"));
+      row.appendChild(el("div", { class: "rights-cell rights-groups" }, [el("span", { class: "rights-act" }, "من لديه التعديل"), "—"]));
       table.appendChild(row);
     });
     sync();
@@ -1854,6 +1862,7 @@ function renderField(model, fname, f, rec) {
         const cell = row.querySelector(".rights-groups");
         if (!cell) return;
         cell.innerHTML = "";
+        cell.appendChild(el("span", { class: "rights-act" }, "من لديه التعديل"));
         const sel = el("select", { class: "rights-select" });
         sel.appendChild(el("option", { value: "" }, "—"));
         (gs || []).forEach(g => {
@@ -1880,6 +1889,7 @@ function renderField(model, fname, f, rec) {
         cell.appendChild(sel);
       });
     }).catch(() => {});
+    wrap.appendChild(search);
     wrap.appendChild(el("div", { class: "table-scroll" }, table));
     wrap.appendChild(hidden);
     return wrap;
@@ -1903,6 +1913,14 @@ function renderField(model, fname, f, rec) {
       box.appendChild(el("label", { class: "perm-item" }, [cb, a.title]));
     });
     sync();
+    const menuSearch = el("input", { type: "text", class: "perm-search", placeholder: "🔍 ابحث في التطبيقات…" });
+    menuSearch.oninput = () => {
+      const q = menuSearch.value.trim();
+      box.querySelectorAll(".perm-item").forEach(it => {
+        it.style.display = (!q || it.textContent.includes(q)) ? "" : "none";
+      });
+    };
+    wrap.appendChild(menuSearch);
     wrap.appendChild(box);
     wrap.appendChild(hidden);
     return wrap;
@@ -1952,6 +1970,14 @@ function renderField(model, fname, f, rec) {
     const sel = el("select", { multiple: true });
     sel.style.display = "none";
     const cur = Array.isArray(val) ? val.map(String) : [];
+    const grpSearch = el("input", { type: "text", class: "perm-search", placeholder: "🔍 ابحث في المجموعات…" });
+    const applyGrpFilter = () => {
+      const q = grpSearch.value.trim();
+      box.querySelectorAll(".perm-item").forEach(it => {
+        it.style.display = (!q || it.textContent.includes(q)) ? "" : "none";
+      });
+    };
+    grpSearch.oninput = applyGrpFilter;
     rpc("res.groups", "search", [[]]).then(ids =>
       rpc("res.groups", "display_for", [ids])).then(d => {
       ids.forEach(i => {
@@ -1963,7 +1989,9 @@ function renderField(model, fname, f, rec) {
         cb.onchange = () => { o.selected = cb.checked; };
         box.appendChild(el("label", { class: "perm-item" }, [cb, d[i] || ("#" + i)]));
       });
+      applyGrpFilter();
     });
+    wrap.appendChild(grpSearch);
     wrap.appendChild(box);
     wrap.appendChild(sel);
     return wrap;
