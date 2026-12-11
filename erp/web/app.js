@@ -1042,9 +1042,11 @@ function listColumns(model, fields) {
     "date_order", "date", "state", "amount_total", "qty_available", "list_price",
     "quantity", "user_type", "type"];
   const cols = preferred.filter(f => fields[f]);
+  const hideByModel = { "ir.qweb": ["arch"] };
+  const hiddenFields = hideByModel[model] || [];
   for (const f of Object.keys(fields)) {
     if (cols.length >= 7) break;
-    if (!cols.includes(f) && !["active","description","notes","datas","model_access","field_access"].includes(f)
+    if (!cols.includes(f) && !hiddenFields.includes(f) && !["active","description","notes","datas","model_access","field_access"].includes(f)
         && fields[f].type !== "one2many" && fields[f].type !== "many2many") cols.push(f);
   }
   return cols.slice(0, 7);
@@ -1059,6 +1061,7 @@ function renderTable(wrap, menu, fields, recs, display) {
   // Add checkbox column for mass actions
   thead.appendChild(el("th", { style: "width:40px;text-align:center" }, el("input", { type: "checkbox", id: "select-all", style: "width:16px;height:16px" })));
   cols.forEach(c => thead.appendChild(el("th", {}, fields[c].string || c)));
+  if (menu.model === "ir.qweb") thead.appendChild(el("th", {}, "معاينة"));
   table.appendChild(el("thead", {}, thead));
   const tbody = el("tbody");
   recs.forEach(rec => {
@@ -1072,6 +1075,11 @@ function renderTable(wrap, menu, fields, recs, display) {
       const long = typeof t === "string" && !t.includes("<") && t.length > 40;
       tr.appendChild(el("td", long ? { title: t } : {}, long ? t.slice(0, 40) + "…" : t));
     });
+    if (menu.model === "ir.qweb") {
+      const pb = el("button", { class: "btn sm ok", title: "معاينة القالب" }, "👁");
+      pb.onclick = (e) => { e.stopPropagation(); previewQrTemplate(rec.id); };
+      tr.appendChild(el("td", {}, pb));
+    }
     tbody.appendChild(tr);
   });
   table.appendChild(tbody);
@@ -1880,6 +1888,16 @@ function renderField(model, fname, f, rec) {
     wrap.appendChild(hidden);
     return wrap;
   }
+  if (model === "ir.qweb" && fname === "arch") {
+    const details = el("details", { style: "border:1px solid var(--border);border-radius:8px;padding:8px" });
+    details.appendChild(el("summary", { style: "cursor:pointer;font-weight:600" }, "كود القالب (XML) — اضغط للتحرير"));
+    const ta = el("textarea", { rows: 10, style: "width:100%;margin-top:8px;font-family:monospace;font-size:11px;direction:ltr;text-align:left" }, val || "");
+    ta.dataset.field = fname;
+    ta.dataset.type = "text";
+    details.appendChild(ta);
+    wrap.appendChild(details);
+    return wrap;
+  }
   if (f.type === "selection") {
     input = el("select");
     input.appendChild(el("option", { value: "" }, "—"));
@@ -2382,6 +2400,27 @@ async function openReportDialog(model, res_id) {
 
 function hasMethod(model, m) { return (CUSTOM_METHODS[model] || []).includes(m); }
 
+function showHtmlPreview(html) {
+  const root = document.getElementById("modal-root");
+  const modal = el("div", { class: "modal" });
+  const head = el("div", { class: "modal-head" }, [
+    el("h3", {}, "\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0642\u0627\u0644\u0628"),
+    el("div", { class: "close", onclick: closeModal }, "\u00d7")]);
+  const body = el("div", { class: "modal-body" });
+  const frame = el("iframe", { srcdoc: html, style: "width:100%;height:70vh;border:1px solid var(--border);border-radius:8px;background:#fff" });
+  body.appendChild(frame);
+  modal.appendChild(head); modal.appendChild(body);
+  root.appendChild(el("div", { class: "modal-backdrop", onclick: (e) => { if (e.target.classList.contains("modal-backdrop")) closeModal(); } }, modal));
+}
+
+async function previewQrTemplate(rid) {
+  try {
+    const html = await rpc("ir.qweb", "action_preview", [rid]);
+    if (typeof html === "string") showHtmlPreview(html);
+    else toast("تعذرت المعاينة", true);
+  } catch (e) { toast(e.message, true); }
+}
+
 async function callAction(method, menu) {
   try {
     if (!editingId) return toast("احفظ السجل أولاً", true);
@@ -2400,19 +2439,7 @@ async function callAction(method, menu) {
       root.appendChild(el("div", { class: "modal-backdrop", onclick: (e) => { if (e.target.classList.contains("modal-backdrop")) closeModal(); } }, modal));
       return;
     }
-    if (method === "action_preview" && typeof res === "string") {
-      const root = document.getElementById("modal-root");
-      const modal = el("div", { class: "modal" });
-      const head = el("div", { class: "modal-head" }, [
-        el("h3", {}, "\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0642\u0627\u0644\u0628"),
-        el("div", { class: "close", onclick: closeModal }, "\u00d7")]);
-      const body = el("div", { class: "modal-body" });
-      const frame = el("iframe", { srcdoc: res, style: "width:100%;height:70vh;border:1px solid var(--border);border-radius:8px;background:#fff" });
-      body.appendChild(frame);
-      modal.appendChild(head); modal.appendChild(body);
-      root.appendChild(el("div", { class: "modal-backdrop", onclick: (e) => { if (e.target.classList.contains("modal-backdrop")) closeModal(); } }, modal));
-      return;
-    }
+    if (method === "action_preview" && typeof res === "string") { showHtmlPreview(res); return; }
     toast("تم التنفيذ ✔");
     closeModal();
     openList(menu || editingMenu);
