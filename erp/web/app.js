@@ -138,6 +138,13 @@ const APPS = [
     { title: "الشركات", model: "res.company" },
     { title: "قواعد السجلات", model: "record.rule" },
   ]},
+  { id: "branches", title: "الفروع", icon: "🏢", menus: [
+    { title: "🏢 لوحة الفروع", custom: "branches_dash", desc: "مبيعات ونواقص كل فرع" },
+    { title: "➕ إنشاء فرع جديد", custom: "branch_wizard", desc: "فرع + مستخدم + صلاحيات" },
+    { title: "الفروع", model: "res.branch" },
+    { title: "طلبات الفروع", model: "stock.requisition", desc: "نواقص وخامات ومنتجات الفروع" },
+    { title: "مبيعات فروع نقطة البيع", model: "pos.order", desc: "بيع كل فرع" },
+  ]},
   { id: "mrp", title: "الإنتاج", icon: "🏭", menus: [
     { title: "طلبات إنتاج الفروع", model: "stock.requisition", defaults: { request_type: "finished" }, desc: "منتجات نهائية طلبتها الفروع" },
     { title: "أوامر الإنتاج", model: "mrp.production", desc: "تنفيذ الإنتاج واستهلاك المكونات" },
@@ -333,7 +340,7 @@ const PREFIX_TITLES = {
   account: "الحسابات", mrp: "الإنتاج", hr: "الموارد البشرية", pos: "نقطة البيع",
   crm: "علاقات العملاء", contract: "العقود", res: "جهات الاتصال والمستخدمون",
   chat: "الدردشة", mail: "البريد", payment: "المدفوعات", shipping: "الشحن",
-  integration: "التكامل", custom: "تقارير مخصصة", quality: "الجودة",
+  integration: "التكامل", custom: "تقارير مخصصة", quality: "الجودة", branches: "الفروع",
   maintenance: "الصيانة", cost: "التكاليف", approval: "الموافقات", ir: "النظام",
 };
 
@@ -785,6 +792,129 @@ async function openImport() {
   content.appendChild(wrap);
 }
 
+async function openBranchesDashboard() {
+  currentModel = null; currentMenuKey = "branches_dash";
+  renderSidebar(APPS.find(a => a.id === "branches"));
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  const head = el("div", { class: "view-head" }, [
+    el("h2", {}, "🏢 لوحة الفروع"),
+    el("div", { class: "spacer" }),
+    el("button", { class: "btn primary", onclick: () => openBranchWizard() }, "➕ إنشاء فرع جديد"),
+  ]);
+  content.appendChild(head);
+  const wrap = el("div", {}, el("div", { class: "empty" }, "جاري التحميل…"));
+  content.appendChild(wrap);
+  const metric = async (model, accept, branchId) => {
+    const ids = await rpc(model, "search", [[["branch_id", "=", branchId]]]);
+    if (!ids.length) return { count: 0, sum: 0, recs: [] };
+    const recs = await rpc(model, "read", [ids]);
+    let sum = 0, count = 0;
+    recs.forEach(r => { if (accept(r)) { count++; sum += (r.amount_total || 0); } });
+    return { count, sum, recs };
+  };
+  try {
+    const bids = await rpc("res.branch", "search", [[]]);
+    const branches = bids.length ? await rpc("res.branch", "read", [bids]) : [];
+    const rows = [];
+    for (const b of branches) {
+      const pos = await metric("pos.order", r => r.state === "paid" || r.state === "done", b.id).catch(() => ({ count: 0, sum: 0, recs: [] }));
+      const sale = await metric("sale.order", r => r.state === "sale" || r.state === "done", b.id).catch(() => ({ count: 0, sum: 0, recs: [] }));
+      let openReq = 0, waitingProd = 0;
+      try {
+        const rids = await rpc("stock.requisition", "search", [[["branch_id", "=", b.id]]]);
+        if (rids.length) {
+          (await rpc("stock.requisition", "read", [rids])).forEach(r => {
+            if (r.state !== "done" && r.state !== "cancel") openReq++;
+            if (r.request_type === "finished" && r.state === "sent") waitingProd++;
+          });
+        }
+      } catch (e) {}
+      rows.push({ b, pos, sale, openReq, waitingProd });
+    }
+    wrap.innerHTML = "";
+    if (!branches.length) {
+      wrap.appendChild(el("div", { class: "empty" }, "لا توجد فروع بعد — أنشئ أول فرع من الزر بالأعلى"));
+      return;
+    }
+    const tbody = el("tbody");
+    rows.forEach(r => {
+      tbody.appendChild(el("tr", {}, [
+        el("td", {}, [el("strong", {}, r.b.name), el("div", { class: "card-desc" }, r.b.code || "")]),
+        el("td", {}, r.pos.count + " عملية — " + Number(r.pos.sum).toLocaleString("en-US", { maximumFractionDigits: 2 })),
+        el("td", {}, r.sale.sum ? Number(r.sale.sum).toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—"),
+        el("td", {}, String(r.openReq)),
+        el("td", {}, r.waitingProd ? String(r.waitingProd) : "—"),
+        el("td", {}, [
+          el("button", { class: "btn sm", onclick: () => openList({ title: "طلبات " + r.b.name, model: "stock.requisition", domain: [["branch_id", "=", r.b.id]] }) }, "📦 طلباته"),
+          " ",
+          el("button", { class: "btn sm", onclick: () => openList({ title: "مبيعات " + r.b.name, model: "pos.order", domain: [["branch_id", "=", r.b.id]] }) }, "🧾 مبيعاته"),
+        ]),
+      ]));
+    });
+    wrap.appendChild(el("div", { class: "table-scroll" }, el("table", { class: "data" }, [
+      el("thead", {}, el("tr", {}, [el("th", {}, "الفرع"), el("th", {}, "مبيعات نقطة البيع"), el("th", {}, "أوامر بيع"), el("th", {}, "طلبات مفتوحة"), el("th", {}, "بانتظار الإنتاج"), el("th", {}, "")])),
+      tbody,
+    ])));
+  } catch (e) {
+    wrap.innerHTML = "";
+    wrap.appendChild(el("div", { class: "empty" }, "خطأ: " + e.message));
+  }
+}
+
+async function openBranchWizard() {
+  currentModel = null; currentMenuKey = "branch_wizard";
+  renderSidebar(APPS.find(a => a.id === "branches"));
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  content.appendChild(el("div", { class: "view-head" }, [el("h2", {}, "➕ إنشاء فرع جديد وحساب موظفه")]));
+  const nameI = el("input", { type: "text", placeholder: "مثال: فرع مدينة نصر" });
+  const codeI = el("input", { type: "text", placeholder: "مثال: NASR" });
+  const empI = el("input", { type: "text", placeholder: "اسم الموظف (اختياري)" });
+  const loginI = el("input", { type: "text", placeholder: "اسم الدخول للفرع" });
+  const passI = el("input", { type: "password", placeholder: "كلمة المرور" });
+  loginI.oninput = () => { if (!codeI.dataset.touched) codeI.value = loginI.value.trim().toUpperCase(); };
+  codeI.oninput = () => { codeI.dataset.touched = "1"; };
+  const fld = (label, input) => el("div", { class: "field" }, [el("label", {}, label), input]);
+  const sellCb = el("input", { type: "checkbox" }); sellCb.checked = true;
+  const shortCb = el("input", { type: "checkbox" }); shortCb.checked = true;
+  const stockCb = el("input", { type: "checkbox" });
+  const err = el("div", { class: "login-err" });
+  const submit = el("button", { class: "btn primary", style: "margin-top:14px", onclick: async () => {
+    err.textContent = "";
+    if (!nameI.value.trim() || !loginI.value.trim() || !passI.value) { err.textContent = "املأ اسم الفرع واسم الدخول وكلمة المرور"; return; }
+    if (!sellCb.checked && !shortCb.checked) { err.textContent = "اختر صلاحية واحدة على الأقل (بيع أو طلبات)"; return; }
+    try {
+      const r = await rpc("res.branch", "action_create_branch_full", [{
+        name: nameI.value.trim(), code: codeI.value.trim(), login: loginI.value.trim(),
+        password: passI.value, employee_name: empI.value.trim(),
+        can_sell: sellCb.checked, can_shortage: shortCb.checked, can_stock_view: stockCb.checked,
+      }]);
+      toast("تم إنشاء الفرع وحساب " + r.login + " ✔");
+      openBranchesDashboard();
+    } catch (e) { err.textContent = e.message; }
+  } }, "إنشاء الفرع والحساب ✔");
+  const card = el("div", { class: "card", style: "max-width:760px" }, [
+    el("p", { class: "card-desc" }, "سيتم إنشاء الفرع + مجموعة صلاحياته + حساب دخول موظف الفرع (الفرع يشوف مستنداته فقط تلقائياً)."),
+    el("div", { class: "form-grid", style: "margin-top:12px" }, [
+      fld("اسم الفرع *", nameI),
+      fld("رمز الفرع", codeI),
+      fld("اسم الموظف", empI),
+      fld("اسم الدخول *", loginI),
+      fld("كلمة المرور *", passI),
+    ]),
+    el("h4", { style: "margin:16px 0 8px" }, "صلاحيات الفرع"),
+    el("div", { class: "perm-grid" }, [
+      el("label", { class: "perm-item" }, [sellCb, "🧾 بيع من نقطة البيع (ويسمع فوراً في النظام)"]),
+      el("label", { class: "perm-item" }, [shortCb, "📦 طلبات نواقص وخامات ومنتجات نهائية"]),
+      el("label", { class: "perm-item" }, [stockCb, "📊 رؤية المخزون (اختياري)"]),
+    ]),
+    err,
+    submit,
+  ]);
+  content.appendChild(card);
+}
+
 async function openSessions() {
   currentModel = null; currentMenuKey = "sessions";
   const content = document.getElementById("content");
@@ -920,6 +1050,8 @@ function renderReportTable(wrap, rows) {
 
 async function openList(menu) {
   if (menu.custom === "sessions") return openSessions();
+  if (menu.custom === "branches_dash") return openBranchesDashboard();
+  if (menu.custom === "branch_wizard") return openBranchWizard();
   if (menu.report) return openReport(menu);
   if (menu.import) return openImport();
   if (menu.plan) return openPlan();

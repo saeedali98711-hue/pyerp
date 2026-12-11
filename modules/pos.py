@@ -28,6 +28,7 @@ class PosSession(BaseModel):
     name = f.Char(string="الجلسة", readonly=True)
     config_id = f.Many2one("pos.config", string="نقطة البيع", required=True)
     user_id = f.Many2one("res.users", string="المسؤول")
+    branch_id = f.Many2one("res.branch", string="الفرع")
     start_at = f.DateTime(string="تاريخ البدء")
     stop_at = f.DateTime(string="تاريخ الإغلاق")
     cash_count = f.Float(string="النقد المعدود", default=0.0)
@@ -100,6 +101,7 @@ class PosOrder(BaseModel):
     name = f.Char(string="رقم الطلب", readonly=True)
     session_id = f.Many2one("pos.session", string="الجلسة", required=True)
     partner_id = f.Many2one("res.partner", string="العميل")
+    branch_id = f.Many2one("res.branch", string="الفرع")
     date_order = f.DateTime(string="التاريخ")
     amount_untaxed = f.Float(string="قبل الضريبة", default=0.0)
     amount_tax = f.Float(string="الضريبة", default=0.0)
@@ -124,6 +126,10 @@ class PosOrder(BaseModel):
             vals["name"] = cls._next_name()
         if not vals.get("date_order"):
             vals["date_order"] = datetime.datetime.now().isoformat(timespec="seconds")
+        if not vals.get("branch_id") and vals.get("session_id"):
+            sess = registry.get("pos.session").read(vals["session_id"], load=False)
+            if sess:
+                vals["branch_id"] = sess[0].get("branch_id")
         return super().create(vals)
 
     @classmethod
@@ -168,7 +174,8 @@ class PosOrder(BaseModel):
         if orig["state"] != "done":
             raise ValueError("الطلب يجب أن يكون مُرحّلاً أولاً")
         ref = cls.create({"session_id": orig["session_id"],
-                          "partner_id": orig["partner_id"], "refund_id": oid})
+                          "partner_id": orig["partner_id"], "refund_id": oid,
+                          "branch_id": orig.get("branch_id")})
         for lid in registry.get("pos.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("pos.order.line").read(lid, load=False)[0]
             registry.get("pos.order.line").create({

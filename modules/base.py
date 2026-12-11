@@ -170,6 +170,85 @@ class ResBranch(BaseModel):
         return {"warehouse_id": warehouse_id, "location_id": location_id,
                 "created_warehouse": created_wh, "created_location": created_loc}
 
+    @classmethod
+    def action_create_branch_full(cls, vals):
+        """Wizard: create a branch + its employee user, login and permissions."""
+        import json as _json
+        vals = vals or {}
+        name = (vals.get("name") or "").strip()
+        login = (vals.get("login") or "").strip()
+        password = vals.get("password") or ""
+        if not name:
+            raise ValueError("اسم الفرع مطلوب.")
+        if not login:
+            raise ValueError("اسم دخول مستخدم الفرع مطلوب.")
+        if len(str(password)) < 6:
+            raise ValueError("كلمة المرور قصيرة — 6 أحرف على الأقل.")
+        code = (vals.get("code") or "").strip() or login.upper()
+        if cls.search([("code", "=", code)], limit=1):
+            raise ValueError("رمز الفرع مستخدم من قبل: " + code)
+        if registry.get("res.users").search([("login", "=", login)], limit=1):
+            raise ValueError("اسم الدخول مستخدم من قبل: " + login)
+        can_sell = bool(vals.get("can_sell", True))
+        can_shortage = bool(vals.get("can_shortage", True))
+        can_stock = bool(vals.get("can_stock_view", False))
+        if not can_sell and not can_shortage:
+            raise ValueError("اختر صلاحية واحدة على الأقل للفرع (بيع أو طلبات).")
+
+        def acc(r=False, w=False, c=False):
+            return {"read": r, "write": w, "create": c, "unlink": False}
+
+        rights = {
+            "product.product": acc(r=True),
+            "res.branch": acc(r=True),
+            "res.partner": acc(r=True),
+            "account.tax": acc(r=True),
+            "account.journal": acc(r=True),
+        }
+        apps = []
+        if can_sell or can_shortage:
+            apps.append("pos")
+        if can_sell:
+            rights.update({
+                "pos.order": acc(True, True, True),
+                "pos.order.line": acc(True, True, True),
+                "pos.payment": acc(True, True, True),
+                "pos.session": acc(True, True, True),
+                "pos.config": acc(r=True),
+            })
+        if can_shortage:
+            rights.update({
+                "stock.requisition": acc(True, True, True),
+                "stock.requisition.line": acc(True, True, True),
+                "stock.location": acc(r=True),
+            })
+        if can_stock:
+            apps.append("inventory")
+            rights.update({
+                "stock.quant": acc(r=True),
+                "stock.warehouse": acc(r=True),
+                "stock.move": acc(r=True),
+                "stock.picking": acc(r=True),
+                "stock.reordering.rule": acc(r=True),
+            })
+        Comp = registry.get("res.company")
+        company_id = vals.get("company_id") or (Comp.search([], limit=1) or [None])[0]
+        bid = cls.create({"name": name, "code": code, "company_id": company_id})
+        gid = registry.get("res.groups").create({
+            "name": "فرع " + name,
+            "menu_access": ",".join(apps),
+            "model_access": _json.dumps(rights, ensure_ascii=False),
+        })
+        uid = registry.get("res.users").create({
+            "name": vals.get("employee_name") or ("موظف فرع " + name),
+            "login": login,
+            "branch_id": bid,
+            "company_id": company_id,
+            "groups": [gid],
+        })
+        registry.get("res.users").set_password(uid, password)
+        return {"branch_id": bid, "user_id": uid, "group_id": gid, "login": login}
+
 
 class ResUser(BaseModel):
     _name = "res.users"
