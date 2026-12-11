@@ -247,7 +247,9 @@ class ResBranch(BaseModel):
             "groups": [gid],
         })
         registry.get("res.users").set_password(uid, password)
-        return {"branch_id": bid, "user_id": uid, "group_id": gid, "login": login}
+        setup = cls.action_setup_branch(bid)
+        return {"branch_id": bid, "user_id": uid, "group_id": gid, "login": login,
+                "warehouse_id": setup["warehouse_id"], "location_id": setup["location_id"]}
 
 
 class ResUser(BaseModel):
