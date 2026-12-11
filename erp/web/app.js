@@ -261,8 +261,27 @@ function appIcon(id) {
 
 function toggleSidebar() {
   const sb = document.getElementById("sidebar");
-  if (sb) sb.classList.toggle("collapsed");
+  if (!sb) return;
+  if (window.innerWidth <= 860) {
+    sb.classList.remove("collapsed");
+    sb.classList.toggle("open");
+    document.body.classList.toggle("nav-open", sb.classList.contains("open"));
+  } else {
+    sb.classList.remove("open");
+    document.body.classList.remove("nav-open");
+    sb.classList.toggle("collapsed");
+  }
 }
+
+function closeMobileNav() {
+  if (window.innerWidth > 860) return;
+  const sb = document.getElementById("sidebar");
+  if (sb) sb.classList.remove("open");
+  document.body.classList.remove("nav-open");
+}
+
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeMobileNav(); });
+window.addEventListener("resize", () => { if (window.innerWidth > 860) closeMobileNav(); });
 
 function renderBottomNav() {
   const nav = document.getElementById("bottom-nav");
@@ -359,7 +378,7 @@ function renderSidebar(app) {
       const item = el("div", { class: "nav-item" +
         (currentMenuKey === menuKey(menu) ? " active" : "") },
         [el("span", { class: "nav-ico" }, menu.icon || "•"), el("span", { class: "nav-label" }, menu.title)]);
-      item.onclick = () => openList(menu);
+      item.onclick = () => { closeMobileNav(); openList(menu); };
       sb.appendChild(item);
     });
   }
@@ -376,7 +395,7 @@ function renderSidebar(app) {
           [el("span", { class: "nav-ico" }, "•"),
            el("span", { class: "nav-label" }, menu.title),
            el("span", { class: "nav-model" }, model)]);
-        item.onclick = () => openList(menu);
+        item.onclick = () => { closeMobileNav(); openList(menu); };
         sb.appendChild(item);
       });
     });
@@ -1083,7 +1102,7 @@ function renderTable(wrap, menu, fields, recs, display) {
     tbody.appendChild(tr);
   });
   table.appendChild(tbody);
-  wrap.appendChild(table);
+  wrap.appendChild(el("div", { class: "table-scroll" }, table));
 
   // Bulk action toolbar (initially hidden)
   const bulkBar = el("div", { id: "bulk-toolbar", class: "toolbar", style: "display:none;margin-top:10px;padding:10px;background:var(--primary-soft);border-radius:8px;border:1px solid var(--primary)" });
@@ -1356,7 +1375,7 @@ function renderPivot(wrap, menu, fields, recs, display) {
   Object.entries(agg).sort((a, b) => b[1] - a[1]).forEach(([k, v]) =>
     tbody.appendChild(el("tr", {}, [el("td", {}, k), el("td", {}, Number(v).toFixed(2))])));
   table.appendChild(tbody);
-  wrap.appendChild(table);
+  wrap.appendChild(el("div", { class: "table-scroll" }, table));
 }
 
 function cellText(rec, c, fields, display) {
@@ -1861,7 +1880,7 @@ function renderField(model, fname, f, rec) {
         cell.appendChild(sel);
       });
     }).catch(() => {});
-    wrap.appendChild(table);
+    wrap.appendChild(el("div", { class: "table-scroll" }, table));
     wrap.appendChild(hidden);
     return wrap;
   }
@@ -2007,7 +2026,7 @@ function renderLinesEditor(model, rec) {
   table.appendChild(el("thead", {}, thead));
   const tbody = el("tbody");
   table.appendChild(tbody);
-  wrap.appendChild(table);
+  wrap.appendChild(el("div", { class: "table-scroll" }, table));
   wrap.appendChild(el("button", { class: "btn sm", style: "margin-top:8px",
     onclick: () => addLine(tbody, cols, o2mName) }, "+ إضافة سطر"));
   // existing lines
