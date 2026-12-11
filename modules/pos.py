@@ -126,10 +126,10 @@ class PosOrder(BaseModel):
             vals["name"] = cls._next_name()
         if not vals.get("date_order"):
             vals["date_order"] = datetime.datetime.now().isoformat(timespec="seconds")
-        if not vals.get("branch_id") and vals.get("session_id"):
+        if vals.get("session_id"):
             sess = registry.get("pos.session").read(vals["session_id"], load=False)
-            if sess:
-                vals["branch_id"] = sess[0].get("branch_id")
+            if sess and sess[0].get("branch_id"):
+                vals["branch_id"] = sess[0]["branch_id"]
         return super().create(vals)
 
     @classmethod
@@ -186,10 +186,27 @@ class PosOrder(BaseModel):
         return ref
 
     @classmethod
+    def _sale_location(cls, order):
+        """Stock source for a POS sale: the branch's own location when the
+        branch received goods there, otherwise the main warehouse."""
+        branch_id = order.get("branch_id")
+        if branch_id:
+            wh = registry.get("stock.warehouse").search(
+                [("branch_id", "=", branch_id)], limit=1)
+            if wh:
+                loc = registry.get("stock.location").search(
+                    [("warehouse_id", "=", wh[0]), ("usage", "=", "internal")], limit=1)
+                if loc:
+                    return loc[0]
+        internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
+        return internal[0] if internal else None
+
+    @classmethod
     def action_done(cls, oid):
         """Post: deduct stock and create the invoice/accounting entry."""
         order = cls.read(oid)[0]
-        internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
+        internal_id = cls._sale_location(order)
+        internal = [internal_id] if internal_id else []
         for lid in registry.get("pos.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("pos.order.line").read(lid, load=False)[0]
             q = ln["qty"] or 0
