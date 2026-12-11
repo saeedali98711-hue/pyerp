@@ -139,6 +139,7 @@ const APPS = [
     { title: "قواعد السجلات", model: "record.rule" },
   ]},
   { id: "mrp", title: "الإنتاج", icon: "🏭", menus: [
+    { title: "طلبات إنتاج الفروع", model: "stock.requisition", defaults: { request_type: "finished" }, desc: "منتجات نهائية طلبتها الفروع" },
     { title: "أوامر الإنتاج", model: "mrp.production", desc: "تنفيذ الإنتاج واستهلاك المكونات" },
     { title: "قوائم المواد (BOM)", model: "mrp.bom", desc: "المكونات والهدر ومركز العمل" },
     { title: "التقنيات (Routing)", model: "mrp.routing.step", desc: "خطوات التصنيع" },
@@ -1590,6 +1591,13 @@ async function openForm(model, id, menu) {
       closeModal(); openForm(model, id, menu);
     } catch (e) { toast(e.message, true); }
   } }, "🚚 تجهيز النقل للفرع"));
+  if (hasMethod(model, "action_create_production")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      const ids = await rpc("stock.requisition", "action_create_production", [id]);
+      toast("تم إنشاء " + (ids ? ids.length : 0) + " أمر إنتاج ✔");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "🏭 إنشاء أمر الإنتاج"));
   if (hasMethod(model, "action_cancel")) foot.appendChild(el("button", { class: "btn danger", onclick: async () => {
     try {
       await rpc("stock.requisition", "action_cancel", [id]);
@@ -2406,7 +2414,7 @@ const CUSTOM_METHODS = {
   "stock.picking": ["action_confirm","action_reserve","action_done"],
   "stock.inventory": ["action_start","action_validate"],
   "stock.reordering.rule": ["action_order"],
-  "stock.requisition": ["action_generate", "action_send", "action_fulfill", "action_done", "action_cancel"],
+  "stock.requisition": ["action_generate", "action_send", "action_fulfill", "action_create_production", "action_done", "action_cancel"],
   "stock.scrap": ["action_done"],
   "mrp.production": ["action_confirm","action_start","action_done","action_post_cost","action_create_issue"],
   "mrp.bom": ["recompute_cost"],

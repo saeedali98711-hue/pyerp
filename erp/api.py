@@ -181,16 +181,30 @@ def _session_company(session):
     return rec.get("company_id") if rec else None
 
 
+def _session_branch(session):
+    rec = _session_user_rec(session)
+    return rec.get("branch_id") if rec else None
+
+
+_BRANCH_EXEMPT = {"res.users"}
+
+
 def _scope_domain(model, domain, session):
     cls = registry.get(model)
-    if cls is None or "company_id" not in cls._fields:
+    if cls is None:
         return list(domain or [])
-    if model in _COMPANY_EXEMPT or _is_admin(session):
-        return list(domain or [])
-    comp = _session_company(session)
-    if not comp:
-        return list(domain or [])
-    return list(domain or []) + [("company_id", "=", comp)]
+    out = list(domain or [])
+    if "company_id" in cls._fields and model not in _COMPANY_EXEMPT \
+            and not _is_admin(session):
+        comp = _session_company(session)
+        if comp:
+            out.append(("company_id", "=", comp))
+    if "branch_id" in cls._fields and model not in _BRANCH_EXEMPT \
+            and not _is_admin(session):
+        br = _session_branch(session)
+        if br:
+            out.append(("branch_id", "=", br))
+    return out
 
 
 
@@ -318,6 +332,10 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
             comp = _session_company(session)
             if comp:
                 vals["company_id"] = comp
+        if "branch_id" in cls._fields and not vals.get("branch_id"):
+            br = _session_branch(session)
+            if br:
+                vals["branch_id"] = br
         new_id = cls.create(vals)
         _FIELDS_CACHE.pop(model, None)
         _audit(session, "create", model, new_id, vals)

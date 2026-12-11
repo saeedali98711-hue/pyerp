@@ -769,14 +769,19 @@ class StockRequisition(BaseModel):
     _name = "stock.requisition"
     _description = "طلب نواقص الفرع من المخزن"
     name = f.Char(string="المرجع", readonly=True)
+    request_type = f.Selection(
+        [("shortage", "طلب نواقص"), ("raw", "خامات أولية من المخزن"),
+         ("finished", "منتج نهائي للإنتاج")],
+        string="نوع الطلب", default="shortage")
     branch_id = f.Many2one("res.branch", string="الفرع الطالب")
     location_dest_id = f.Many2one("stock.location", string="مخزن الفرع (الوجهة)")
     location_id = f.Many2one("stock.location", string="مخزن الإرسال")
     picking_id = f.Many2one("stock.picking", string="إذن النقل")
+    production_ids = f.Many2many("mrp.production", string="أوامر الإنتاج")
     line_ids = f.One2many("stock.requisition.line", "requisition_id", string="السطور")
     state = f.Selection(
         [("draft", "مسودة"), ("sent", "مُرسل للمخزن"),
-         ("prepared", "تم تجهيز النقل"), ("done", "مكتمل"), ("cancel", "ملغي")],
+         ("prepared", "قيد التنفيذ"), ("done", "مكتمل"), ("cancel", "ملغي")],
         string="الحالة", default="draft")
     company_id = f.Many2one("res.company", string="الشركة")
     _order = "id desc"
@@ -803,6 +808,16 @@ class StockRequisition(BaseModel):
             vals["name"] = cls._next_name()
         if vals.get("branch_id") and not vals.get("location_dest_id"):
             vals["location_dest_id"] = cls._branch_location(vals["branch_id"])
+        if not vals.get("location_dest_id"):
+            # No branch warehouse: raw materials go to production,
+            # shortages are measured against the main warehouse stock.
+            LOC = registry.get("stock.location")
+            if vals.get("request_type") == "raw":
+                ploc = LOC.search([("usage", "=", "production")], limit=1)
+                vals["location_dest_id"] = ploc[0] if ploc else None
+            if not vals.get("location_dest_id"):
+                iloc = LOC.search([("usage", "=", "internal")], limit=1)
+                vals["location_dest_id"] = iloc[0] if iloc else None
         if not vals.get("location_id"):
             dest = vals.get("location_dest_id")
             for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
@@ -817,7 +832,11 @@ class StockRequisition(BaseModel):
         r = cls.read(rid, load=False)[0]
         if r["state"] != "draft":
             raise ValueError("التوليد متاح فقط في المسودة.")
-        dest = r.get("location_dest_id") or cls._branch_location(r.get("branch_id"))
+        if r.get("request_type") == "finished":
+            raise ValueError("طلبات المنتج النهائي تُضاف يدوياً في السطور ثم تُرسل للإنتاج.")
+        dest = r.get("location_dest_id") or cls._branch_location(r.get("branch_id")) \
+            or (registry.get("stock.location").search(
+                [("usage", "=", "internal")], limit=1) or [None])[0]
         if not dest:
             raise ValueError("حدد الفرع أو مخزن الفرع أولاً (جهّز مستودع الفرع).")
         if not r.get("location_dest_id"):
@@ -857,6 +876,8 @@ class StockRequisition(BaseModel):
         r = cls.read(rid, load=False)[0]
         if r["state"] != "sent":
             raise ValueError("التجهيز متاح فقط للطلبات المُرسلة للمخزن.")
+        if r.get("request_type") == "finished":
+            raise ValueError("طلب المنتج النهائي يُحوّل لأمر إنتاج، لا لنقل مخزني.")
         if not r.get("location_id") or not r.get("location_dest_id"):
             raise ValueError("حدد مخزن الإرسال ومخزن الفرع أولاً.")
         Picking = registry.get("stock.picking")
@@ -884,14 +905,46 @@ class StockRequisition(BaseModel):
         return pk
 
     @classmethod
+    def action_create_production(cls, rid):
+        """Production side: turn a finished-product request into MO(s)."""
+        r = cls.read(rid, load=False)[0]
+        if r["state"] != "sent":
+            raise ValueError("إنشاء أمر الإنتاج متاح بعد إرسال الطلب من الفرع.")
+        if r.get("request_type") != "finished":
+            raise ValueError("هذا الطلب ليس منتجاً نهائياً للإنتاج.")
+        MO = registry.get("mrp.production")
+        created = []
+        for lid in registry.get("stock.requisition.line").search(
+                [("requisition_id", "=", rid)]):
+            ln = registry.get("stock.requisition.line").read(lid, load=False)[0]
+            bom = registry.get("mrp.bom").search(
+                [("product_id", "=", ln["product_id"])], limit=1)
+            created.append(MO.create({
+                "product_id": ln["product_id"],
+                "quantity": ln["qty_needed"] or 1.0,
+                "bom_id": bom[0] if bom else None,
+                "branch_id": r.get("branch_id"),
+            }))
+        if not created:
+            raise ValueError("الطلب فارغ — لا منتجات نهائية فيه.")
+        cls.write(rid, {"production_ids": created, "state": "prepared"})
+        return created
+
+    @classmethod
     def action_done(cls, rid):
         r = cls.read(rid, load=False)[0]
         if r["state"] != "prepared":
-            raise ValueError("أكمل تجهيز النقل أولاً.")
-        pk = registry.get("stock.picking").read(r["picking_id"], load=False) \
-            if r.get("picking_id") else []
-        if not pk or pk[0]["state"] != "done":
-            raise ValueError("لم يُنفذ إذن النقل بعد — اعتمد إذن النقل من المخزون أولاً.")
+            raise ValueError("الطلب لم يُجهّز بعد (نقل أو إنتاج).")
+        if r.get("production_ids"):
+            mos = registry.get("mrp.production").read(
+                r["production_ids"], load=False)
+            if not all(m["state"] == "done" for m in mos):
+                raise ValueError("أمر الإنتاج لم يكتمل بعد — أكمله من الإنتاج أولاً.")
+        else:
+            pk = registry.get("stock.picking").read(r["picking_id"], load=False) \
+                if r.get("picking_id") else []
+            if not pk or pk[0]["state"] != "done":
+                raise ValueError("لم يُنفذ إذن النقل بعد — اعتمد إذن النقل من المخزون أولاً.")
         cls.write(rid, {"state": "done"})
         return True
 
