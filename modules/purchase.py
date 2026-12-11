@@ -83,6 +83,8 @@ class PurchaseOrder(BaseModel):
     date_order = f.Date(string="تاريخ الأمر")
     date_planned = f.Date(string="التاريخ المتوقع")
     company_id = f.Many2one("res.company", string="الشركة")
+    branch_id = f.Many2one("res.branch", string="الفرع")
+    location_dest_id = f.Many2one("stock.location", string="موقع الاستلام")
     currency_id = f.Many2one("res.currency", string="العملة")
     state = f.Selection(
         [("draft", "طلب عرض سعر"), ("sent", "تم الإرسال"),
@@ -209,9 +211,12 @@ class PurchaseOrder(BaseModel):
             "partner_id": order["partner_id"],
             "picking_type": "incoming",
             "origin": order["name"],
+            "branch_id": order.get("branch_id"),
+            "location_dest_id": order.get("location_dest_id"),
         })
         sup = registry.get("stock.location").search([("usage", "=", "supplier")], limit=1)
         internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
+        dest_loc = order.get("location_dest_id") or (internal[0] if internal else None)
         for lid in registry.get("purchase.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("purchase.order.line").read(lid, load=False)[0]
             Move.create({
@@ -220,7 +225,7 @@ class PurchaseOrder(BaseModel):
                 "product_uom_qty": ln["product_qty"],
                 "price_unit": ln["price_unit"],
                 "location_id": sup[0] if sup else None,
-                "location_dest_id": internal[0] if internal else None,
+                "location_dest_id": dest_loc,
                 "name": f"استلام {order['name']}",
             })
         cls.write(oid, {"receipt_id": pk})

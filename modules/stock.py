@@ -16,6 +16,7 @@ class StockWarehouse(BaseModel):
     name = f.Char(string="الاسم", required=True)
     code = f.Char(string="الاسم المختصر", required=True)
     company_id = f.Many2one("res.company", string="الشركة")
+    branch_id = f.Many2one("res.branch", string="الفرع")
     active = f.Boolean(string="نشط", default=True)
     _order = "name"
 
@@ -611,6 +612,39 @@ def _sync_product_qty(product_id):
     registry.get("product.product").write(product_id, {"qty_available": total})
 
 
+def _qty_at_location(product_id, location_id):
+    """On-hand quantity of a product at one specific location (branch stock)."""
+    if not product_id or not location_id:
+        return 0.0
+    total = 0.0
+    for q in registry.get("stock.quant").search(
+            [("product_id", "=", product_id), ("location_id", "=", location_id)]):
+        total += registry.get("stock.quant").read(q, load=False)[0]["quantity"] or 0
+    return total
+
+
+def _best_vendor(product_id, qty):
+    """Cheapest supplier offering the product in its pricelist at this qty."""
+    best = (None, None)
+    for lid in registry.get("purchase.pricelist.line").search(
+            [("product_id", "=", product_id)]):
+        ln = registry.get("purchase.pricelist.line").read(lid, load=False)[0]
+        if qty < (ln["min_qty"] or 0.0):
+            continue
+        pl = registry.get("purchase.pricelist").read(
+            ln["pricelist_id"], load=False)
+        if not pl:
+            continue
+        price = ln["price"] or 0.0
+        if best[0] is None or price < best[1]:
+            best = (pl[0]["partner_id"], price)
+    if best[0] is None:
+        vendor = registry.get("res.partner").search([("supplier", "=", True)], limit=1)
+        if vendor:
+            best = (vendor[0], None)
+    return best
+
+
 class StockReorderingRule(BaseModel):
     """Reordering rule: keep a product's stock between min and max."""
     _name = "stock.reordering.rule"
@@ -629,8 +663,11 @@ class StockReorderingRule(BaseModel):
     @classmethod
     def compute(cls, rid):
         r = cls.read(rid, load=False)[0]
-        product = registry.get("product.product").read(r["product_id"], load=False)[0]
-        on_hand = product["qty_available"] or 0.0
+        if r["location_id"]:
+            on_hand = _qty_at_location(r["product_id"], r["location_id"])
+        else:
+            product = registry.get("product.product").read(r["product_id"], load=False)[0]
+            on_hand = product["qty_available"] or 0.0
         cls.write(rid, {"qty_on_hand": on_hand})
         max_q = r["product_max_qty"] or 0.0
         to_order = max(0.0, max_q - on_hand) if on_hand < (r["product_min_qty"] or 0.0) else 0.0
@@ -638,28 +675,83 @@ class StockReorderingRule(BaseModel):
         return to_order
 
     @classmethod
+    def _rule_branch(cls, r):
+        if r.get("warehouse_id"):
+            wh = registry.get("stock.warehouse").read(r["warehouse_id"], load=False)
+            if wh:
+                return wh[0].get("branch_id")
+        return None
+
+    @classmethod
     def action_order(cls, rid):
-        """Create a purchase order for the needed quantity from the vendor."""
+        """Create a DRAFT purchase order for this rule's needed quantity."""
         to_order = cls.compute(rid)
         if to_order <= 0:
             return None
         r = cls.read(rid)[0]
         product = registry.get("product.product").read(r["product_id"], load=False)[0]
-        # find a vendor for this product
-        vendor = registry.get("res.partner").search([("supplier", "=", True)], limit=1)
+        vendor, price = _best_vendor(r["product_id"], to_order)
         if not vendor:
-            raise ValueError("لا يوجد مورد. أضف مورداً أولاً.")
+            raise ValueError("لا يوجد مورد لهذا المنتج. أضف مورداً أو سطراً في قائمة أسعار الموردين.")
+        if not price:
+            price = product["standard_price"] or product["list_price"] or 0.0
         PO = registry.get("purchase.order")
-        po = PO.create({"partner_id": vendor[0]})
+        po = PO.create({
+            "partner_id": vendor,
+            "branch_id": cls._rule_branch(r),
+            "location_dest_id": r["location_id"],
+        })
         registry.get("purchase.order.line").create({
             "order_id": po,
             "product_id": r["product_id"],
             "product_qty": to_order,
-            "price_unit": product["standard_price"] or product["list_price"] or 0.0,
+            "price_unit": price,
         })
         PO.recompute(po)
-        PO.action_confirm(po)
         return po
+
+    @classmethod
+    def action_order_all(cls, _ids=None):
+        """Create draft POs for every active rule below its minimum,
+        grouped by vendor + branch + destination location."""
+        groups = {}
+        for rid in cls.search([("active", "=", True)]):
+            to_order = cls.compute(rid)
+            if to_order <= 0:
+                continue
+            r = cls.read(rid, load=False)[0]
+            vendor, price = _best_vendor(r["product_id"], to_order)
+            if not vendor:
+                continue
+            if not price:
+                product = registry.get("product.product").read(
+                    r["product_id"], load=False)[0]
+                price = product["standard_price"] or product["list_price"] or 0.0
+            branch = cls._rule_branch(r)
+            key = (vendor, branch, r["location_id"])
+            groups.setdefault(key, {
+                "partner_id": vendor, "branch_id": branch,
+                "location_dest_id": r["location_id"], "lines": [],
+            })["lines"].append({
+                "product_id": r["product_id"],
+                "product_qty": round(to_order, 2),
+                "price_unit": price,
+            })
+        PO = registry.get("purchase.order")
+        Line = registry.get("purchase.order.line")
+        created = []
+        for g in groups.values():
+            po = PO.create({
+                "partner_id": g["partner_id"],
+                "branch_id": g["branch_id"],
+                "location_dest_id": g["location_dest_id"],
+            })
+            for ln in g["lines"]:
+                Line.create(dict(ln, order_id=po))
+            PO.recompute(po)
+            created.append(PO.read(po, load=False)[0]["name"])
+        return {"created": len(created), "orders": created,
+                "lines": sum(len(g["lines"]) for g in groups.values())}
 
 
 class StockScrap(BaseModel):

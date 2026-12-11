@@ -1032,11 +1032,22 @@ class AccountReport(BaseModel):
         stock_value = sum(
             (registry.get("product.product").read(p, load=False)[0]["stock_value"] or 0)
             for p in registry.get("product.product").search([]))
+        def _qty_at(pid, lid):
+            if not lid:
+                return None
+            total = 0.0
+            for qid in registry.get("stock.quant").search(
+                    [("product_id", "=", pid), ("location_id", "=", lid)]):
+                total += registry.get("stock.quant").read(qid, load=False)[0]["quantity"] or 0
+            return total
         low = 0
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
             r = registry.get("stock.reordering.rule").read(rid, load=False)[0]
             prod = registry.get("product.product").read(r["product_id"], load=False)[0]
-            if (prod["qty_available"] or 0) < (r["product_min_qty"] or 0):
+            on_hand_q = _qty_at(r["product_id"], r.get("location_id"))
+            if on_hand_q is None:
+                on_hand_q = prod["qty_available"] or 0
+            if on_hand_q < (r["product_min_qty"] or 0):
                 low += 1
         import collections
         by_month = collections.OrderedDict()
@@ -1066,9 +1077,18 @@ class AccountReport(BaseModel):
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
             r = registry.get("stock.reordering.rule").read(rid, load=False)[0]
             prod = registry.get("product.product").read(r["product_id"], load=False)[0]
-            if (prod["qty_available"] or 0) < (r["product_min_qty"] or 0):
-                low_list.append({"product": prod["name"],
-                                 "qty": prod["qty_available"], "min": r["product_min_qty"]})
+            on_hand_q = _qty_at(r["product_id"], r.get("location_id"))
+            if on_hand_q is None:
+                on_hand_q = prod["qty_available"] or 0
+            if on_hand_q < (r["product_min_qty"] or 0):
+                loc_name = ""
+                if r.get("location_id"):
+                    loc = registry.get("stock.location").read(
+                        r["location_id"], load=False)
+                    if loc:
+                        loc_name = loc[0].get("complete_name") or loc[0].get("name") or ""
+                low_list.append({"product": prod["name"], "location": loc_name,
+                                 "qty": on_hand_q, "min": r["product_min_qty"]})
         # month-over-month deltas
         mk = list(by_month.keys())
         cur_m = by_month[mk[-1]] if mk else 0.0

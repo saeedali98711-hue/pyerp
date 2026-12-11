@@ -574,11 +574,22 @@ async function showHome() {
       ]) : el("div", { class: "empty" }, "لا توجد مبيعات بعد"),
     ]));
     const low = d.low_stock_list || [];
+    const lowHead = el("div", { style: "display:flex;align-items:center;gap:10px;margin-bottom:10px" }, [
+      el("div", { style: "font-weight:700;color:var(--danger)" }, "نواقص المخزون"),
+      el("div", { class: "spacer" }),
+    ]);
+    if (low.length) lowHead.appendChild(el("button", { class: "btn sm primary", onclick: async () => {
+      try {
+        const r = await rpc("stock.reordering.rule", "action_order_all", [null]);
+        toast("تم إنشاء " + (r.created || 0) + " طلب شراء مسودة للنواقص ✔");
+        showHome();
+      } catch (e) { toast(e.message, true); }
+    } }, "🛒 إنشاء طلبات الشراء"));
     brow.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow)" }, [
-      el("div", { style: "font-weight:700;color:var(--danger);margin-bottom:10px" }, "نواقص المخزون"),
+      lowHead,
       low.length ? el("table", { class: "data" }, [
-        el("thead", {}, el("tr", {}, [el("th", {}, "المنتج"), el("th", {}, "المتاح"), el("th", {}, "الحد الأدنى")])),
-        el("tbody", {}, low.map(t => el("tr", {}, [el("td", {}, t.product), el("td", {}, t.qty), el("td", {}, t.min)]))),
+        el("thead", {}, el("tr", {}, [el("th", {}, "المنتج"), el("th", {}, "الموقع"), el("th", {}, "المتاح"), el("th", {}, "الحد الأدنى")])),
+        el("tbody", {}, low.map(t => el("tr", {}, [el("td", {}, t.product), el("td", {}, t.location || "—"), el("td", {}, t.qty), el("td", {}, t.min)]))),
       ]) : el("div", { class: "empty" }, "لا توجد نواقص"),
     ]));
     wrap.appendChild(brow);
@@ -1549,6 +1560,13 @@ async function openForm(model, id, menu) {
   if (hasMethod(model, "action_create_bill")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_bill", menu) }, "إنشاء فاتورة"));
   if (hasMethod(model, "action_done")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_done", menu) }, "إنهاء"));
   if (hasMethod(model, "action_pay")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_pay", menu) }, "دفع"));
+  if (hasMethod(model, "action_order")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      const po = await rpc("stock.reordering.rule", "action_order", [id]);
+      if (po) { toast("تم إنشاء طلب شراء مسودة ✔"); closeModal(); }
+      else toast("لا توجد كمية مطلوبة — الرصيد فوق الحد الأدنى");
+    } catch (e) { toast(e.message, true); }
+  } }, "🛒 إنشاء طلب شراء"));
   if (hasMethod(model, "action_preview")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_preview", menu) }, "👁 معاينة القالب"));
   if (model === "res.users" && editingId) foot.appendChild(el("button", { class: "btn", onclick: async () => {
     const p = prompt("كلمة المرور الجديدة:");
