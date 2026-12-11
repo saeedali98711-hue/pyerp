@@ -1389,6 +1389,34 @@ class IrQWeb(BaseModel):
     model = f.Char(string="النموذج", required=True)  # Model this template renders for
     _sql_constraints = [("key_uniq", "UNIQUE(key)", "مفتاح القالب مستخدم مسبقاً")]
 
+    @classmethod
+    def action_preview(cls, oid):
+        """Render this template with the first record of its model (sample).
+        Returns a full printable HTML page for the UI preview modal."""
+        import html as _html
+        from erp import printing, qweb
+        from erp.orm import registry
+        tpl = cls.read(oid, load=False)[0]
+        title = tpl.get("name") or tpl.get("key") or "معاينة"
+        Model = registry.get(tpl.get("model") or "")
+        if not Model:
+            return printing._wrap_print_page(
+                "<p>نموذج القالب غير معروف: %s</p>" % _html.escape(str(tpl.get("model"))), title)
+        ids = Model.search([], limit=1)
+        if not ids:
+            return printing._wrap_print_page(
+                "<p>لا توجد سجلات في نموذج %s لمعاينة القالب عليها بعد.</p>"
+                % _html.escape(str(tpl.get("model"))), title)
+        try:
+            values = printing._prepare_context(tpl["model"], ids[0])
+            engine = qweb.QWebEngine({})
+            engine.load_template(tpl["key"], tpl["arch"])
+            content = engine.render(tpl["key"], values)
+        except Exception as e:
+            return printing._wrap_print_page(
+                "<p>خطأ في عرض القالب: %s</p>" % _html.escape(str(e)), title)
+        return printing._wrap_print_page(content, title)
+
 
 class IrActionsReport(BaseModel):
     """Report action definition (like Odoo ir.actions.report)."""

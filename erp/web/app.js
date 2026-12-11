@@ -1522,6 +1522,7 @@ async function openForm(model, id, menu) {
   if (hasMethod(model, "action_create_bill")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_bill", menu) }, "إنشاء فاتورة"));
   if (hasMethod(model, "action_done")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_done", menu) }, "إنهاء"));
   if (hasMethod(model, "action_pay")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_pay", menu) }, "دفع"));
+  if (hasMethod(model, "action_preview")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_preview", menu) }, "👁 معاينة القالب"));
   if (model === "res.users" && editingId) foot.appendChild(el("button", { class: "btn", onclick: async () => {
     const p = prompt("كلمة المرور الجديدة:");
     if (p) { try { await rpc("res.users", "set_password", [editingId, p]); toast("تم تعيين كلمة المرور"); } catch (e) { toast(e.message, true); } }
@@ -2304,6 +2305,7 @@ const CUSTOM_METHODS = {
   "account.move": ["action_post","action_reverse","action_create_credit_note","action_zatca","action_zatca_submit"],
   "account.bank.statement": ["action_open","action_done"],
   "res.partner": ["update_stats"],
+  "ir.qweb": ["action_preview"],
 };
 const PRINTABLE = { "sale.order":1, "account.move":1, "purchase.order":1, "stock.picking":1, "stock.inventory":1, "pos.order":1 };
 function printDoc(model, id) {
@@ -2394,6 +2396,19 @@ async function callAction(method, menu) {
       const wrap = el("div");
       renderReportTable(wrap, res);
       body.appendChild(wrap);
+      modal.appendChild(head); modal.appendChild(body);
+      root.appendChild(el("div", { class: "modal-backdrop", onclick: (e) => { if (e.target.classList.contains("modal-backdrop")) closeModal(); } }, modal));
+      return;
+    }
+    if (method === "action_preview" && typeof res === "string") {
+      const root = document.getElementById("modal-root");
+      const modal = el("div", { class: "modal" });
+      const head = el("div", { class: "modal-head" }, [
+        el("h3", {}, "\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0642\u0627\u0644\u0628"),
+        el("div", { class: "close", onclick: closeModal }, "\u00d7")]);
+      const body = el("div", { class: "modal-body" });
+      const frame = el("iframe", { srcdoc: res, style: "width:100%;height:70vh;border:1px solid var(--border);border-radius:8px;background:#fff" });
+      body.appendChild(frame);
       modal.appendChild(head); modal.appendChild(body);
       root.appendChild(el("div", { class: "modal-backdrop", onclick: (e) => { if (e.target.classList.contains("modal-backdrop")) closeModal(); } }, modal));
       return;
