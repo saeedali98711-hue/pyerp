@@ -16,6 +16,7 @@ class SaleOrderLine(BaseModel):
     product_id = f.Many2one("product.product", string="المنتج", required=True)
     name = f.Char(string="الوصف")
     product_uom_qty = f.Float(string="الكمية", default=1.0)
+    lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
     price_unit = f.Float(string="سعر الوحدة", default=0.0)
     tax_id = f.Many2one("account.tax", string="الضريبة")
     tax_ids = f.Many2many("account.tax", string="الضرائب")
@@ -148,6 +149,7 @@ class SaleOrder(BaseModel):
             Move.create({
                 "picking_id": pk,
                 "product_id": ln["product_id"],
+                "product_lot_id": ln.get("lot_id"),
                 "product_uom_qty": ln["product_uom_qty"],
                 "price_unit": ln["price_unit"],
                 "location_id": internal[0] if internal else None,

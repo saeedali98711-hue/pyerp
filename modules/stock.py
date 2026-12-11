@@ -42,6 +42,7 @@ class StockLot(BaseModel):
     _description = "الدفعة/التشغيلة"
     name = f.Char(string="رقم الدفعة/التشغيلة", required=True)
     ref = f.Char(string="المرجع الداخلي")
+    barcode = f.Char(string="باركود الدفعة")
     product_id = f.Many2one("product.product", string="المنتج", required=True)
     company_id = f.Many2one("res.company", string="الشركة")
     expiration_date = f.Date(string="تاريخ الانتهاء")
@@ -57,6 +58,112 @@ class StockLot(BaseModel):
         if not rec["expiration_date"]:
             return False
         return rec["expiration_date"] < datetime.date.today().isoformat()
+
+    @classmethod
+    def _make_barcode(cls, lot_id):
+        rec = cls.read(lot_id, load=False)[0]
+        code = "{:04d}-{:06d}".format(rec.get("product_id") or 0, lot_id)
+        base, n = code, 1
+        while cls.search([("barcode", "=", code)]):
+            n += 1
+            code = "{}-{}".format(base, n)
+        return code
+
+    @classmethod
+    def create(cls, vals):
+        lot_id = super().create(vals)
+        rec_id = lot_id[0] if isinstance(lot_id, (list, tuple)) else lot_id
+        if rec_id and not vals.get("barcode"):
+            cls.write(rec_id, {"barcode": cls._make_barcode(rec_id)})
+        return lot_id
+
+    @classmethod
+    def action_generate_barcode(cls, oid):
+        rec = cls.read(oid, load=False)[0]
+        if rec.get("barcode"):
+            return rec["barcode"]
+        code = cls._make_barcode(oid)
+        cls.write(oid, {"barcode": code})
+        return code
+
+    @classmethod
+    def traceability(cls, lot_id):
+        """Odoo-style lot traceability: on-hand by location, every move of
+        this lot, the production that produced it (with its components),
+        and the productions that consumed it."""
+        lot = cls.read(lot_id, load=False)[0]
+        prod = registry.get("product.product").read(lot["product_id"], load=False)[0]
+        Loc = registry.get("stock.location")
+        Quant = registry.get("stock.quant")
+        internal = _internal_location_ids()
+        quants, on_hand = [], 0.0
+        for qid in Quant.search([("product_lot_id", "=", lot_id)]):
+            qr = Quant.read(qid, load=False)[0]
+            loc = Loc.read(qr["location_id"], load=False)[0]
+            qty = qr["quantity"] or 0.0
+            quants.append({"location": loc.get("complete_name") or loc.get("name") or "",
+                           "qty": qty, "reserved": qr.get("reserved") or 0.0})
+            if qr["location_id"] in internal:
+                on_hand += qty
+        moves = []
+        for mid in registry.get("stock.move").search([("product_lot_id", "=", lot_id)]):
+            mv = registry.get("stock.move").read(mid, load=False)[0]
+            pk = {}
+            if mv.get("picking_id"):
+                pk = registry.get("stock.picking").read(mv["picking_id"], load=False)[0]
+            partner = ""
+            if pk.get("partner_id"):
+                partner = registry.get("res.partner").read(pk["partner_id"], load=False)[0].get("name") or ""
+            def _loc_name(lid):
+                if not lid:
+                    return ""
+                r = Loc.read(lid, load=False)[0]
+                return r.get("complete_name") or r.get("name") or ""
+            moves.append({
+                "picking": pk.get("name") or "", "picking_type": pk.get("picking_type") or "",
+                "date": pk.get("scheduled_date") or "", "origin": pk.get("origin") or "",
+                "partner": partner, "state": mv.get("state") or "",
+                "from_location": _loc_name(mv.get("location_id")),
+                "to_location": _loc_name(mv.get("location_dest_id")),
+                "qty": mv["product_uom_qty"] or 0.0,
+            })
+        produced_by = []
+        consumed_by = []
+        try:
+            MO = registry.get("mrp.production")
+            Line = registry.get("mrp.production.line")
+            for moid in MO.search([("lot_id", "=", lot_id)]):
+                mo = MO.read(moid, load=False)[0]
+                comps = []
+                for lid in Line.search([("production_id", "=", moid)]):
+                    ln = Line.read(lid, load=False)[0]
+                    cp = registry.get("product.product").read(ln["product_id"], load=False)[0]
+                    comps.append({"product": cp.get("name") or "", "qty": ln["quantity"] or 0.0,
+                                  "lot_id": ln.get("lot_id")})
+                produced_by.append({"mo": mo.get("name") or "", "state": mo.get("state") or "",
+                                    "date": mo.get("date_done") or mo.get("date_start") or "",
+                                    "qty": mo.get("quantity") or 0.0, "components": comps})
+            for lid in Line.search([("lot_id", "=", lot_id)]):
+                ln = Line.read(lid, load=False)[0]
+                mo = MO.read(ln["production_id"], load=False)[0]
+                consumed_by.append({"mo": mo.get("name") or "", "state": mo.get("state") or "",
+                                    "product": prod.get("name") or "",
+                                    "finished": (registry.get("product.product").read(
+                                        mo["product_id"], load=False)[0].get("name") or ""),
+                                    "qty": ln["quantity"] or 0.0})
+        except Exception:
+            pass
+        return {
+            "lot": {"id": lot["id"], "name": lot.get("name") or "",
+                    "barcode": lot.get("barcode") or "",
+                    "product_id": lot["product_id"], "product": prod.get("name") or "",
+                    "product_barcode": prod.get("barcode") or "",
+                    "expiration_date": lot.get("expiration_date") or "",
+                    "production_date": lot.get("production_date") or "",
+                    "on_hand": round(on_hand, 3)},
+            "quants": quants, "moves": moves,
+            "produced_by": produced_by, "consumed_in": consumed_by,
+        }
 
 
 class StockQuant(BaseModel):
@@ -291,6 +398,13 @@ class StockPicking(BaseModel):
         moves = registry.get("stock.move").search([("picking_id", "=", oid)])
         for mid in moves:
             mv = registry.get("stock.move").read(mid, load=False)[0]
+            if not mv.get("product_lot_id") and picking.get("picking_type") != "incoming":
+                prod = registry.get("product.product").read(mv["product_id"], load=False)[0]
+                if prod.get("tracking") in ("lot", "serial"):
+                    lot_id = _fefo_lot(mv["product_id"], mv.get("location_id"))
+                    if lot_id:
+                        registry.get("stock.move").write(mid, {"product_lot_id": lot_id})
+                        mv["product_lot_id"] = lot_id
             registry.get("stock.move").write(mid, {"state": "done"})
             price = mv["price_unit"] or 0.0
             if picking.get("picking_type") != "incoming":
@@ -600,6 +714,24 @@ def _sync_lot_qty(lot_id):
         rec = registry.get("stock.quant").read(q, load=False)[0]
         total += rec["quantity"] or 0
     registry.get("stock.lot").write(lot_id, {"qty": total})
+
+
+def _fefo_lot(product_id, location_id=None):
+    """Oldest-expiry lot with on-hand qty for a product (FEFO), or None."""
+    Quant = registry.get("stock.quant")
+    Lot = registry.get("stock.lot")
+    locations = [location_id] if location_id else _internal_location_ids()
+    cands = []
+    for qid in Quant.search([("product_id", "=", product_id),
+                             ("location_id", "in", locations)]):
+        qr = Quant.read(qid, load=False)[0]
+        if qr.get("product_lot_id") and (qr["quantity"] or 0) > 0:
+            exp = Lot.read(qr["product_lot_id"], load=False)[0].get("expiration_date") or "9999"
+            cands.append((exp, qr["product_lot_id"]))
+    if not cands and location_id:
+        return _fefo_lot(product_id, None)
+    cands.sort(key=lambda x: x[0])
+    return cands[0][1] if cands else None
 
 
 def _sync_product_qty(product_id):

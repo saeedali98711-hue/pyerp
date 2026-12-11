@@ -454,6 +454,11 @@ html.dark .rights-head { color: var(--text); }
 .pos-today-row { display: flex; justify-content: space-between; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
 .scan-bar { display: flex; gap: 8px; margin-bottom: 12px; }
 .scan-input { flex: 1; padding: 12px 14px; font-size: 16px; }
+.trace-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
+.trace-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 10px 0; }
+.trace-grid .k { color: var(--muted); font-size: 12px; }
+.trace-grid .v { font-weight: 800; font-size: 15px; }
+.trace-bar { font-family: monospace; direction: ltr; }
 .rights-act { display: none; }
 .perm-search { width: 100%; padding: 9px 12px; margin-bottom: 8px; font-size: 16px; }
 .rights-groups { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }

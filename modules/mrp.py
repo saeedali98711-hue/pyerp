@@ -130,6 +130,7 @@ class MrpProduction(BaseModel):
     product_id = f.Many2one("product.product", string="المنتج", required=True)
     bom_id = f.Many2one("mrp.bom", string="قائمة المواد")
     quantity = f.Float(string="الكمية", default=1.0)
+    lot_id = f.Many2one("stock.lot", string="دفعة المنتج النهائي")
     workcenter_id = f.Many2one("mrp.workcenter", string="مركز العمل")
     branch_id = f.Many2one("res.branch", string="الفرع")
     date_start = f.Date(string="تاريخ البدء")
@@ -212,10 +213,29 @@ class MrpProduction(BaseModel):
             ln = registry.get("mrp.production.line").read(lid, load=False)[0]
             _adjust(ln["product_id"], internal[0] if internal else None,
                     -(ln["quantity"] or 0), ln["lot_id"])
-        _adjust(mo["product_id"], internal[0] if internal else None, mo["quantity"] or 0, None)
+        lot_id = mo.get("lot_id")
+        if not lot_id:
+            Lot = registry.get("stock.lot")
+            found = Lot.search([("name", "=", mo["name"]),
+                                ("product_id", "=", mo["product_id"])], limit=1)
+            if found:
+                lot_id = found[0]
+            else:
+                prod = registry.get("product.product").read(mo["product_id"], load=False)[0]
+                exp = None
+                if prod.get("shelf_days"):
+                    exp = (datetime.date.today() +
+                           datetime.timedelta(days=prod["shelf_days"])).isoformat()
+                lot_id = Lot.create({
+                    "name": mo["name"], "product_id": mo["product_id"],
+                    "production_date": datetime.date.today().isoformat(),
+                    "expiration_date": exp})
+        _adjust(mo["product_id"], internal[0] if internal else None,
+                mo["quantity"] or 0, lot_id)
         for wo in registry.get("mrp.workorder").search([("production_id", "=", oid)]):
             registry.get("mrp.workorder").write(wo, {"state": "done"})
-        cls.write(oid, {"state": "done", "date_done": datetime.date.today().isoformat()})
+        cls.write(oid, {"state": "done", "lot_id": lot_id,
+                        "date_done": datetime.date.today().isoformat()})
         cls._sync_quality(oid)
         return True
 

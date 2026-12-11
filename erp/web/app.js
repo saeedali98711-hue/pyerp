@@ -77,6 +77,7 @@ const APPS = [
     { title: "الإتلاف", model: "stock.scrap", desc: "المنتجات التالفة" },
     { title: "قواعد الإيداع", model: "stock.putaway.rule", desc: "أماكن الإيداع التلقائي" },
     { title: "الدفعات (Lots)", model: "stock.lot", desc: "تتبّع الدفعات والصلاحية" },
+    { title: "🔍 تتبع دفعة", custom: "lot_trace", desc: "مسح باركود الدفعة وعرض حركتها كاملة" },
     { title: "المسارات (Routes)", model: "stock.route", desc: "مسارات الدفع/السحب" },
     { title: "قواعد المسارات", model: "stock.rule", desc: "قواعد push/pull" },
     { title: "المواقع", model: "stock.location" },
@@ -850,6 +851,128 @@ async function addScannedLine(model, id, rec, code) {
   return p;
 }
 
+async function printBarcodeLabel(model, id) {
+  const recs = await rpc(model, "read", [id]);
+  const rec = recs && recs[0];
+  if (!rec) return;
+  let title = "", code = rec.barcode || "", sub = "";
+  if (model === "stock.lot") {
+    if (!code) code = await rpc("stock.lot", "action_generate_barcode", [id]);
+    const prod = Array.isArray(rec.product_id) ? rec.product_id[1] : ("#" + asIdVal(rec.product_id));
+    title = prod + " — دفعة: " + (rec.name || "");
+    if (rec.expiration_date) sub = "ينتهي في: " + rec.expiration_date;
+    if (rec.production_date) sub += (sub ? " · " : "") + "إنتاج: " + rec.production_date;
+  } else {
+    title = rec.name || "";
+    if (rec.default_code) sub = "المرجع: " + rec.default_code;
+  }
+  if (!code) { toast("لا يوجد باركود — ولّده أولاً من زر توليد الباركود", true); return; }
+  const copies = Math.min(50, Math.max(1, parseInt(prompt("عدد الملصقات:", "1")) || 1));
+  const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  let labels = "";
+  for (let i = 0; i < copies; i++) {
+    labels += '<div class="label"><div class="t">' + esc(title) + '</div><svg class="bc"></svg><div class="c">' + esc(code) + '</div>' + (sub ? '<div class="s">' + esc(sub) + '</div>' : "") + '</div>';
+  }
+  const w = window.open("", "_blank");
+  if (!w) { toast("اسمح بالنوافذ المنبثقة لطباعة الملصق", true); return; }
+  w.document.write("<!DOCTYPE html><html dir=\"rtl\"><head><meta charset=\"utf-8\"><title>ملصق باركود</title>"
+    + "<script src=\"https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js\"><\/script>"
+    + "<style>body{font-family:Arial,sans-serif;text-align:center;margin:8px}.label{border:1px solid #333;border-radius:8px;padding:10px 8px;margin:0 auto 10px;width:300px;page-break-inside:avoid}.t{font-weight:bold;font-size:15px;margin-bottom:4px}.c{font-family:monospace;font-size:16px;letter-spacing:2px}.s{font-size:12px;color:#444}</style></head><body>"
+    + labels
+    + "<script>document.querySelectorAll('.bc').forEach(function(s){try{JsBarcode(s," + JSON.stringify(code) + ",{format:'CODE128',displayValue:false,height:60,width:2.2});}catch(e){}});setTimeout(function(){window.print();},300);<\/script>"
+    + "</body></html>");
+  w.document.close();
+}
+
+async function openLotTrace() {
+  stopPosCamera();
+  currentModel = null; currentMenuKey = "lot_trace";
+  renderSidebar(APPS.find(a => a.id === "inventory"));
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  content.appendChild(el("div", { class: "view-head" }, [el("h2", {}, "🔍 تتبع دفعة / تشغيلة")]));
+  const codeI = el("input", { type: "text", class: "scan-input", placeholder: "امسح أو اكتب باركود الدفعة أو رقمها…", autocomplete: "off" });
+  const out = el("div", { style: "margin-top:14px" }, el("div", { class: "empty" }, "امسح ملصق باركود الدفعة لعرض حركتها من الاستلام حتى البيع"));
+  const goBtn = el("button", { class: "btn primary", onclick: () => traceCode(codeI.value) }, "🔍 تتبع");
+  content.appendChild(el("div", { class: "scan-bar" }, [codeI, goBtn]));
+  content.appendChild(out);
+  codeI.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); traceCode(codeI.value); } };
+  setTimeout(() => codeI.focus(), 50);
+
+  async function traceCode(raw) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    out.innerHTML = "";
+    out.appendChild(el("div", { class: "empty" }, "جاري البحث…"));
+    try {
+      let lotId = null;
+      for (const dom of [[["barcode", "=", code]], [["name", "=", code]], [["name", "ilike", code]]]) {
+        const ids = await rpc("stock.lot", "search", [dom]);
+        if (ids.length) { lotId = ids[0]; break; }
+      }
+      if (!lotId) {
+        out.innerHTML = "";
+        out.appendChild(el("div", { class: "empty" }, "⚠ لم يتم العثور على دفعة بهذا الباركود/الرقم: " + code));
+        return;
+      }
+      const d = await rpc("stock.lot", "traceability", [lotId]);
+      renderTrace(d);
+    } catch (e) {
+      out.innerHTML = "";
+      out.appendChild(el("div", { class: "empty" }, "خطأ: " + e.message));
+    }
+  }
+  function kv(k, v) {
+    return el("div", {}, [el("div", { class: "k" }, k), el("div", { class: "v" }, String(v === "" || v == null ? "—" : v))]);
+  }
+  function tableCard(title, headers, rows) {
+    const card = el("div", { class: "trace-card" }, [el("h3", { style: "margin:0 0 10px" }, title)]);
+    if (!rows.length) { card.appendChild(el("div", { class: "empty" }, "لا توجد سجلات")); return card; }
+    const table = el("table", { class: "data" });
+    const trh = el("tr");
+    headers.forEach(h => trh.appendChild(el("th", {}, h)));
+    table.appendChild(el("thead", {}, [trh]));
+    const tbody = el("tbody");
+    rows.forEach(r => {
+      const tr = el("tr");
+      r.forEach(c => tr.appendChild(el("td", {}, String(c === "" || c == null ? "—" : c))));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    card.appendChild(el("div", { class: "table-scroll" }, [table]));
+    return card;
+  }
+  function renderTrace(d) {
+    out.innerHTML = "";
+    const lot = d.lot;
+    const headCard = el("div", { class: "trace-card" });
+    headCard.appendChild(el("h3", { style: "margin:0 0 6px" }, "🏷 " + lot.product + " — دفعة: " + lot.name));
+    headCard.appendChild(el("div", { class: "trace-grid" }, [
+      kv("باركود الدفعة", lot.barcode), kv("باركود المنتج", lot.product_barcode),
+      kv("تاريخ الإنتاج", lot.production_date), kv("تاريخ الانتهاء", lot.expiration_date),
+      kv("الرصيد الحالي", lot.on_hand),
+    ]));
+    headCard.appendChild(el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" }, [
+      el("button", { class: "btn primary", onclick: () => printBarcodeLabel("stock.lot", lot.id) }, "🖨 طباعة ملصق الدفعة"),
+      el("button", { class: "btn", onclick: () => openForm("stock.lot", lot.id, { title: "الدفعة", model: "stock.lot" }) }, "فتح الدفعة"),
+    ]));
+    out.appendChild(headCard);
+    out.appendChild(tableCard("📍 الرصيد حسب الموقع", ["الموقع", "الكمية", "المحجوز"],
+      d.quants.map(q => [q.location, q.qty, q.reserved])));
+    const typeLbl = { incoming: "استلام", outgoing: "شحن", internal: "نقل داخلي", production: "صرف للإنتاج" };
+    out.appendChild(tableCard("🚚 كل حركات الدفعة", ["التاريخ", "الإذن", "النوع", "الأصل", "جهة الاتصال", "من", "إلى", "الكمية", "الحالة"],
+      d.moves.map(m => [m.date, m.picking, typeLbl[m.picking_type] || m.picking_type, m.origin, m.partner, m.from_location, m.to_location, m.qty, m.state])));
+    d.produced_by.forEach(p => {
+      out.appendChild(tableCard("🏭 أُنتجت في أمر: " + p.mo + " (" + p.state + ") — مكوناته المستهلكة", ["المكون", "الكمية", "الدفعة"],
+        p.components.map(c => [c.product, c.qty, c.lot_id ? ("#" + c.lot_id) : "—"])));
+    });
+    if (d.consumed_in.length) {
+      out.appendChild(tableCard("♻️ استُهلكت في أوامر إنتاج", ["أمر الإنتاج", "المنتج النهائي", "الحالة", "الكمية"],
+        d.consumed_in.map(c => [c.mo, c.finished, c.state, c.qty])));
+    }
+  }
+}
+
 async function openPosScreen() {
   currentModel = null; currentMenuKey = "pos_screen";
   renderSidebar(APPS.find(a => a.id === "pos"));
@@ -1339,6 +1462,7 @@ async function openList(menu) {
   if (menu.custom === "pos_screen") return openPosScreen();
   if (menu.custom === "branches_dash") return openBranchesDashboard();
   if (menu.custom === "branch_wizard") return openBranchWizard();
+  if (menu.custom === "lot_trace") return openLotTrace();
   if (menu.report) return openReport(menu);
   if (menu.import) return openImport();
   if (menu.plan) return openPlan();
@@ -2052,6 +2176,16 @@ async function openForm(model, id, menu) {
       toast((r.created_warehouse || r.created_location) ? "تم تجهيز مستودع وموقع الفرع ✔" : "مستودع الفرع وموقعه جاهزان مسبقاً");
     } catch (e) { toast(e.message, true); }
   } }, "🏭 تجهيز مستودع وموقع الفرع"));
+  if (hasMethod(model, "action_generate_barcode")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      const code = await rpc(model, "action_generate_barcode", [id]);
+      toast("باركود: " + code + " ✔");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "🏷 توليد باركود"));
+  if (model === "product.product" && id) foot.appendChild(el("button", { class: "btn", onclick: () => printBarcodeLabel("product.product", id) }, "🖨 ملصق باركود المنتج"));
+  if (model === "stock.lot" && id) foot.appendChild(el("button", { class: "btn", onclick: () => printBarcodeLabel("stock.lot", id) }, "🖨 ملصق باركود الدفعة"));
+  if (model === "mrp.production" && id && asIdVal(rec.lot_id)) foot.appendChild(el("button", { class: "btn", onclick: () => printBarcodeLabel("stock.lot", asIdVal(rec.lot_id)) }, "🖨 ملصق دفعة المنتج"));
   if (hasMethod(model, "action_preview")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_preview", menu) }, "👁 معاينة القالب"));
   if (model === "res.users" && editingId) foot.appendChild(el("button", { class: "btn", onclick: async () => {
     const p = prompt("كلمة المرور الجديدة:");
@@ -2859,6 +2993,8 @@ const CUSTOM_METHODS = {
   "stock.scrap": ["action_done"],
   "mrp.production": ["action_confirm","action_start","action_done","action_post_cost","action_create_issue"],
   "mrp.bom": ["recompute_cost"],
+  "product.product": ["action_generate_barcode"],
+  "stock.lot": ["action_generate_barcode"],
   "crm.lead": ["action_won","action_lost"],
   "contract.contract": ["action_open","action_close"],
   "custom.report": ["run"],

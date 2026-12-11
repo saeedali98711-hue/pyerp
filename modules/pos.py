@@ -73,6 +73,7 @@ class PosOrderLine(BaseModel):
     order_id = f.Many2one("pos.order", string="الطلب", required=True)
     product_id = f.Many2one("product.product", string="المنتج", required=True)
     qty = f.Float(string="الكمية", default=1.0)
+    lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
     price_unit = f.Float(string="سعر الوحدة", default=0.0)
     discount = f.Float(string="الخصم (%)", default=0.0)
     tax_id = f.Many2one("account.tax", string="الضريبة")
@@ -179,7 +180,7 @@ class PosOrder(BaseModel):
         for lid in registry.get("pos.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("pos.order.line").read(lid, load=False)[0]
             registry.get("pos.order.line").create({
-                "order_id": ref, "product_id": ln["product_id"],
+                "order_id": ref, "product_id": ln["product_id"], "lot_id": ln.get("lot_id"),
                 "qty": -(ln["qty"] or 0), "price_unit": ln["price_unit"],
                 "discount": ln["discount"], "tax_id": ln["tax_id"]})
         cls.recompute(ref)
@@ -213,8 +214,25 @@ class PosOrder(BaseModel):
             prod = registry.get("product.product").read(ln["product_id"], load=False)[0]
             from erp.orm import registry as _r
             Quant = _r.get("stock.quant")
-            ex = Quant.search([("product_id", "=", ln["product_id"]),
-                               ("location_id", "=", internal[0])], limit=1) if internal else []
+            lot_id = ln.get("lot_id")
+            if not lot_id and prod.get("tracking") in ("lot", "serial") and internal:
+                cands = []
+                for qid in Quant.search([("product_id", "=", ln["product_id"]),
+                                         ("location_id", "=", internal[0])]):
+                    qr = Quant.read(qid, load=False)[0]
+                    if qr.get("product_lot_id") and (qr["quantity"] or 0) > 0:
+                        exp = _r.get("stock.lot").read(
+                            qr["product_lot_id"], load=False)[0].get("expiration_date") or "9999"
+                        cands.append((exp, qr["product_lot_id"]))
+                if cands:
+                    cands.sort(key=lambda x: x[0])
+                    lot_id = cands[0][1]
+                    registry.get("pos.order.line").write(lid, {"lot_id": lot_id})
+            domain = [("product_id", "=", ln["product_id"]),
+                      ("location_id", "=", internal[0])] if internal else []
+            if domain and lot_id:
+                domain.append(("product_lot_id", "=", lot_id))
+            ex = Quant.search(domain, limit=1) if domain else []
             if ex:
                 qr = Quant.read(ex[0], load=False)[0]
                 Quant.write(ex[0], {"quantity": (qr["quantity"] or 0) - q})

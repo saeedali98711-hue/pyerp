@@ -44,6 +44,18 @@ class ProductTemplate(BaseModel):
     _order = "name"
 
 
+def ean13_check_digit(first12):
+    """EAN-13 check digit for the first 12 digits (string)."""
+    total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(first12))
+    return (10 - total % 10) % 10
+
+
+def ean13_from_seq(n):
+    """Internal in-store EAN-13 (prefix 2) from a sequence number."""
+    body = "2" + str(int(n)).zfill(11)[:11]
+    return body + str(ean13_check_digit(body))
+
+
 class ProductProduct(BaseModel):
     _name = "product.product"
     _description = "المنتج"
@@ -58,6 +70,10 @@ class ProductProduct(BaseModel):
     sale_ok = f.Boolean(string="يمكن بيعه", default=True)
     purchase_ok = f.Boolean(string="يمكن شراؤه", default=True)
     barcode = f.Char(string="الباركود")
+    tracking = f.Selection(
+        [("none", "غير متتبع"), ("lot", "دفعات (Lot)"), ("serial", "أرقام مسلسلة")],
+        string="التتبع", default="none")
+    shelf_days = f.Integer(string="العمر الافتراضي (يوم)", default=0)
     taxes_id = f.Many2one("account.tax", string="الضريبة")
     seller_id = f.Many2one("res.partner", string="المورد المفضل")
     list_price = f.Float(string="سعر البيع", default=0.0)
@@ -75,8 +91,49 @@ class ProductProduct(BaseModel):
     _order = "name"
 
     @classmethod
+    def _check_barcode_unique(cls, barcode, exclude_id=None):
+        if not barcode:
+            return
+        for pid in cls.search([("barcode", "=", barcode)]):
+            if pid != exclude_id:
+                raise ValueError("هذا الباركود مستخدم لمنتج آخر بالفعل: " + str(barcode))
+
+    @classmethod
+    def action_generate_barcode(cls, oid):
+        """Generate a unique internal EAN-13 barcode (for raw materials
+        received without a supplier barcode and for finished products)."""
+        rec = cls.read(oid, load=False)[0]
+        if rec.get("barcode"):
+            return rec["barcode"]
+        seq = 0
+        for pid in cls.search([]):
+            code = cls.read(pid, load=False)[0].get("barcode") or ""
+            if len(code) == 13 and code.isdigit() and code.startswith("2"):
+                try:
+                    seq = max(seq, int(code[1:12]))
+                except ValueError:
+                    pass
+        while True:
+            seq += 1
+            code = ean13_from_seq(seq)
+            if not cls.search([("barcode", "=", code)]):
+                break
+        cls.write(oid, {"barcode": code})
+        return code
+
+    @classmethod
+    def write(cls, ids, vals):
+        if vals and vals.get("barcode"):
+            id_list = ids if isinstance(ids, (list, tuple)) else [ids]
+            for pid in id_list:
+                cls._check_barcode_unique(vals["barcode"], exclude_id=pid)
+        return super().write(ids, vals)
+
+    @classmethod
     def create(cls, vals):
         """Auto-create the product template when none is supplied (Odoo-like)."""
+        if vals.get("barcode"):
+            cls._check_barcode_unique(vals["barcode"])
         if not vals.get("template_id") and vals.get("name"):
             tpl = registry.get("product.template").create({
                 "name": vals["name"],
