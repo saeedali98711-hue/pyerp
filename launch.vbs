@@ -25,40 +25,12 @@ If Not Ping() Then
   Next
 End If
 
-' 2) start the internet tunnel if cloudflared is not running
-Set exec = sh.Exec("tasklist /FI ""IMAGENAME eq cloudflared.exe"" /NH")
-list = exec.StdOut.ReadAll
-If InStr(list, "cloudflared") = 0 Then
-  sh.Run "cmd /c """"" & base & "\cloudflared\cloudflared.exe"" tunnel --url http://localhost:8069 --no-autoupdate > """ & base & "\tunnel.err"" 2>&1""", 0, False
-End If
-
-' 3) read the public URL (for reference) and open the app locally
-url = ""
-For i = 1 To 20
-  WScript.Sleep 1500
-  If fso.FileExists(base & "\tunnel.err") Then
-    Set f = fso.OpenTextFile(base & "\tunnel.err")
-    Do Until f.AtEndOfStream
-      line = f.ReadLine
-      If InStr(line, ".trycloudflare.com") > 0 Then
-        p = InStr(line, "https://")
-        If p > 0 Then
-          q = InStr(p, line, ".trycloudflare.com") + Len(".trycloudflare.com")
-          url = Mid(line, p, q - p)
-        End If
-      End If
-    Loop
-    f.Close
-    If url <> "" Then Exit For
-  End If
-Next
-
-If url <> "" Then
-  On Error Resume Next
-  Set o = fso.CreateTextFile(base & "\server_url.txt", True)
-  o.WriteLine url
-  o.Close
-  On Error Goto 0
-End If
+' 2) fixed public URL via Tailscale Funnel (tailscaled serves it automatically at boot)
+url = "https://pyerp.tailbaa071.ts.net"
+On Error Resume Next
+Set o = fso.CreateTextFile(base & "\server_url.txt", True)
+o.WriteLine url
+o.Close
+On Error Goto 0
 
 sh.Run "rundll32 url.dll,FileProtocolHandler http://127.0.0.1:8069/?v=47&t=" & Timer, 1, False
