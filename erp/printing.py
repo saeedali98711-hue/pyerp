@@ -1,15 +1,15 @@
 """Print/report engine: renders Odoo-like printable HTML documents.
 
-Official renderer is _fallback_render (reportlab for PDF via erp.pdf).
-DB QWeb templates are kept for future engine upgrade but bypassed:
-the mini QWeb engine does not support t-else/t-elif or <t> inside
-attribute values, which the stored templates use.
+Primary renderer is the DB QWeb templates (ir.qweb) via erp.qweb;
+_fallback_render (inline HTML) covers models without a template or
+when a template fails. PDF download (/pdf/) still uses ReportLab
+structured values (erp.pdf).
 """
 import html
 from erp.orm import registry
 from erp import qweb
 
-USE_DB_TEMPLATES = False
+USE_DB_TEMPLATES = True
 
 
 def _default_company():
@@ -49,6 +49,7 @@ def _resolve_lines(model: str, doc: dict) -> dict:
         if isinstance(line_ids, int):
             line_ids = [line_ids]
         elif isinstance(line_ids, list) and line_ids and isinstance(line_ids[0], dict):
+            _add_line_aliases(model, doc)
             return doc
         LineModel = registry.get(line_model) if line_model else None
         if LineModel:
@@ -56,7 +57,95 @@ def _resolve_lines(model: str, doc: dict) -> dict:
                 doc[line_field] = LineModel.read(line_ids)
             except Exception:
                 doc[line_field] = []
+    _add_line_aliases(model, doc)
     return doc
+
+
+def _add_line_aliases(model, doc):
+    """QWeb templates address lines as $doc.order_line / $doc.invoice_line_ids
+    while the stored fields are line_ids/lines."""
+    lines = None
+    for fld in ("line_ids", "lines", "move_ids"):
+        if isinstance(doc.get(fld), list):
+            lines = doc[fld]
+            break
+    if lines is None:
+        return
+    if model in ("sale.order", "purchase.order"):
+        doc.setdefault("order_line", lines)
+    elif model == "account.move":
+        doc.setdefault("invoice_line_ids", lines)
+
+
+def _display_name(model_name, rid):
+    if not rid or isinstance(rid, (dict, list)):
+        return ""
+    try:
+        return registry.get(model_name).read([rid], load=False)[0].get("name") or ""
+    except Exception:
+        return ""
+
+
+def _enrich_company(company):
+    if not isinstance(company, dict):
+        return {}
+    company = dict(company)
+    if not company.get("street"):
+        company["street"] = company.get("address") or ""
+    if not company.get("country_id_display"):
+        company["country_id_display"] = _display_name("res.country", company.get("country_id"))
+    if not company.get("state_id_display"):
+        company["state_id_display"] = _display_name("res.country.state", company.get("state_id"))
+    return company
+
+
+def _enrich_taxes(doc, lines):
+    """Fill per-line tax_percent and doc tax_totals [{name, percent, amount}]
+    expected by the sale/purchase QWeb templates."""
+    Tax = registry.get("account.tax")
+    cache = {}
+
+    def tax_info(tid):
+        if isinstance(tid, dict):
+            return (tid.get("name") or "", float(tid.get("amount") or 0),
+                    tid.get("type") or "percent")
+        if tid not in cache:
+            try:
+                r = Tax.read([tid], load=False)[0]
+                cache[tid] = (r.get("name") or "", float(r.get("amount") or 0),
+                              r.get("type") or "percent")
+            except Exception:
+                cache[tid] = ("", 0.0, "percent")
+        return cache[tid]
+
+    totals = {}
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        tids = line.get("tax_ids") or ([line["tax_id"]] if line.get("tax_id") else [])
+        if isinstance(tids, int):
+            tids = [tids]
+        infos = [tax_info(t) for t in tids if t]
+        if not line.get("tax_percent"):
+            line["tax_percent"] = sum(a for _n, a, ty in infos if ty != "fixed")
+        subtotal = float(line.get("price_subtotal") or 0)
+        for nm, amt, ty in infos:
+            key = (nm, amt, ty)
+            add = amt if ty == "fixed" else subtotal * amt / 100.0
+            totals[key] = totals.get(key, 0.0) + add
+    doc["tax_totals"] = [
+        {"name": n, "percent": a if ty != "fixed" else 0, "amount": v}
+        for (n, a, ty), v in totals.items()
+    ]
+
+
+def _resolve_location(doc, field):
+    v = doc.get(field)
+    if v and isinstance(v, int):
+        try:
+            doc[field] = registry.get("stock.location").read([v], load=False)[0]
+        except Exception:
+            pass
 
 
 def _prepare_context(model: str, oid: int) -> dict:
@@ -68,7 +157,7 @@ def _prepare_context(model: str, oid: int) -> dict:
     # Read with default load=True to get display fields for many2one relations
     doc = Model.read([oid])[0]
     doc = _resolve_lines(model, doc)
-    company = _default_company()
+    company = _enrich_company(_default_company())
     
     # Resolve partner_id to a full record so QWeb templates can access $doc.partner_id.street etc.
     if doc.get("partner_id"):
@@ -80,6 +169,25 @@ def _prepare_context(model: str, oid: int) -> dict:
         User = registry.get("res.users")
         doc["user_id"] = User.read([doc["user_id"]])[0]
     
+    # Model-specific enrichments so QWeb templates find expected fields
+    if model in ("sale.order", "purchase.order"):
+        _lines = doc.get("line_ids") or doc.get("order_line") or []
+        if isinstance(_lines, list):
+            _enrich_taxes(doc, _lines)
+    elif model == "stock.picking":
+        _resolve_location(doc, "location_id")
+        _resolve_location(doc, "location_dest_id")
+        for _mv in doc.get("move_ids") or []:
+            if isinstance(_mv, dict):
+                _mv.setdefault("quantity_done", 0)
+                if not _mv.get("lot_id_display"):
+                    _mv["lot_id_display"] = _mv.get("product_lot_id_display") or ""
+    elif model == "stock.inventory":
+        _resolve_location(doc, "location_id")
+    elif model == "account.move":
+        doc.setdefault("invoice_date", doc.get("date") or "")
+        doc.setdefault("invoice_date_due", "")
+
     # Prepare values matching QWeb template expectations
     values = {
         "doc": doc,
