@@ -754,6 +754,156 @@ class StockReorderingRule(BaseModel):
                 "lines": sum(len(g["lines"]) for g in groups.values())}
 
 
+class StockRequisitionLine(BaseModel):
+    _name = "stock.requisition.line"
+    _description = "سطر طلب النواقص"
+    requisition_id = f.Many2one("stock.requisition", string="الطلب", required=True)
+    product_id = f.Many2one("product.product", string="المنتج", required=True)
+    qty_needed = f.Float(string="الكمية المطلوبة", default=0.0)
+    qty_on_hand = f.Float(string="المتاح عند الفرع", default=0.0)
+    _order = "id"
+
+
+class StockRequisition(BaseModel):
+    """Branch shortage request sent to the warehouse (طلب نواقص فرع)."""
+    _name = "stock.requisition"
+    _description = "طلب نواقص الفرع من المخزن"
+    name = f.Char(string="المرجع", readonly=True)
+    branch_id = f.Many2one("res.branch", string="الفرع الطالب")
+    location_dest_id = f.Many2one("stock.location", string="مخزن الفرع (الوجهة)")
+    location_id = f.Many2one("stock.location", string="مخزن الإرسال")
+    picking_id = f.Many2one("stock.picking", string="إذن النقل")
+    line_ids = f.One2many("stock.requisition.line", "requisition_id", string="السطور")
+    state = f.Selection(
+        [("draft", "مسودة"), ("sent", "مُرسل للمخزن"),
+         ("prepared", "تم تجهيز النقل"), ("done", "مكتمل"), ("cancel", "ملغي")],
+        string="الحالة", default="draft")
+    company_id = f.Many2one("res.company", string="الشركة")
+    _order = "id desc"
+
+    @classmethod
+    def _next_name(cls):
+        return cls._next_ref("REQ/")
+
+    @classmethod
+    def _branch_location(cls, branch_id):
+        if not branch_id:
+            return None
+        wh = registry.get("stock.warehouse").search([("branch_id", "=", branch_id)], limit=1)
+        if not wh:
+            return None
+        loc = registry.get("stock.location").search(
+            [("warehouse_id", "=", wh[0]), ("usage", "=", "internal")], limit=1)
+        return loc[0] if loc else None
+
+    @classmethod
+    def create(cls, vals):
+        vals = dict(vals)
+        if not vals.get("name"):
+            vals["name"] = cls._next_name()
+        if vals.get("branch_id") and not vals.get("location_dest_id"):
+            vals["location_dest_id"] = cls._branch_location(vals["branch_id"])
+        if not vals.get("location_id"):
+            dest = vals.get("location_dest_id")
+            for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
+                if lid != dest:
+                    vals["location_id"] = lid
+                    break
+        return super().create(vals)
+
+    @classmethod
+    def action_generate(cls, rid):
+        """Fill lines from active reordering rules below min at the branch location."""
+        r = cls.read(rid, load=False)[0]
+        if r["state"] != "draft":
+            raise ValueError("التوليد متاح فقط في المسودة.")
+        dest = r.get("location_dest_id") or cls._branch_location(r.get("branch_id"))
+        if not dest:
+            raise ValueError("حدد الفرع أو مخزن الفرع أولاً (جهّز مستودع الفرع).")
+        if not r.get("location_dest_id"):
+            cls.write(rid, {"location_dest_id": dest})
+        Line = registry.get("stock.requisition.line")
+        for lid in Line.search([("requisition_id", "=", rid)]):
+            Line.unlink([lid])
+        count = 0
+        Rule = registry.get("stock.reordering.rule")
+        for rule_id in Rule.search([("active", "=", True), ("location_id", "=", dest)]):
+            to_order = Rule.compute(rule_id)
+            if to_order <= 0:
+                continue
+            rule = Rule.read(rule_id, load=False)[0]
+            Line.create({
+                "requisition_id": rid,
+                "product_id": rule["product_id"],
+                "qty_needed": round(to_order, 2),
+                "qty_on_hand": _qty_at_location(rule["product_id"], dest),
+            })
+            count += 1
+        return count
+
+    @classmethod
+    def action_send(cls, rid):
+        r = cls.read(rid, load=False)[0]
+        if r["state"] != "draft":
+            raise ValueError("الإرسال متاح فقط من المسودة.")
+        if not registry.get("stock.requisition.line").search([("requisition_id", "=", rid)]):
+            raise ValueError("الطلب فارغ — ولّد السطور من النواقص أولاً.")
+        cls.write(rid, {"state": "sent"})
+        return True
+
+    @classmethod
+    def action_fulfill(cls, rid):
+        """Warehouse side: create + confirm an internal transfer to the branch."""
+        r = cls.read(rid, load=False)[0]
+        if r["state"] != "sent":
+            raise ValueError("التجهيز متاح فقط للطلبات المُرسلة للمخزن.")
+        if not r.get("location_id") or not r.get("location_dest_id"):
+            raise ValueError("حدد مخزن الإرسال ومخزن الفرع أولاً.")
+        Picking = registry.get("stock.picking")
+        Move = registry.get("stock.move")
+        pk = Picking.create({
+            "picking_type": "internal",
+            "origin": r["name"],
+            "branch_id": r.get("branch_id"),
+            "location_id": r["location_id"],
+            "location_dest_id": r["location_dest_id"],
+        })
+        for lid in registry.get("stock.requisition.line").search(
+                [("requisition_id", "=", rid)]):
+            ln = registry.get("stock.requisition.line").read(lid, load=False)[0]
+            Move.create({
+                "picking_id": pk,
+                "product_id": ln["product_id"],
+                "product_uom_qty": ln["qty_needed"],
+                "location_id": r["location_id"],
+                "location_dest_id": r["location_dest_id"],
+                "name": "طلب نواقص " + (r["name"] or ""),
+            })
+        Picking.action_confirm(pk)
+        cls.write(rid, {"picking_id": pk, "state": "prepared"})
+        return pk
+
+    @classmethod
+    def action_done(cls, rid):
+        r = cls.read(rid, load=False)[0]
+        if r["state"] != "prepared":
+            raise ValueError("أكمل تجهيز النقل أولاً.")
+        pk = registry.get("stock.picking").read(r["picking_id"], load=False) \
+            if r.get("picking_id") else []
+        if not pk or pk[0]["state"] != "done":
+            raise ValueError("لم يُنفذ إذن النقل بعد — اعتمد إذن النقل من المخزون أولاً.")
+        cls.write(rid, {"state": "done"})
+        return True
+
+    @classmethod
+    def action_cancel(cls, rid):
+        r = cls.read(rid, load=False)[0]
+        if r["state"] == "done":
+            raise ValueError("لا يمكن إلغاء طلب مكتمل.")
+        cls.write(rid, {"state": "cancel"})
+        return True
+
+
 class StockScrap(BaseModel):
     """Scrap (إتلاف) a product from a location to the scrap location."""
     _name = "stock.scrap"

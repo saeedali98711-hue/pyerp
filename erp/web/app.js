@@ -73,6 +73,7 @@ const APPS = [
     { title: "صرف للإنتاج", model: "stock.picking", domain: [["picking_type","=","production"]], defaults: { picking_type: "production" }, desc: "صرف المواد للإنتاج" },
     { title: "الجرد الفعلي", model: "stock.inventory", desc: "جرد المخزون وتسوية الفروقات" },
     { title: "قواعد إعادة الطلب", model: "stock.reordering.rule", desc: "حدود الشراء التلقائي" },
+    { title: "طلبات نواقص الفروع", model: "stock.requisition", desc: "طلبات الفروع الواردة للمخزن" },
     { title: "الإتلاف", model: "stock.scrap", desc: "المنتجات التالفة" },
     { title: "قواعد الإيداع", model: "stock.putaway.rule", desc: "أماكن الإيداع التلقائي" },
     { title: "الدفعات (Lots)", model: "stock.lot", desc: "تتبّع الدفعات والصلاحية" },
@@ -122,6 +123,7 @@ const APPS = [
   ]},
   { id: "pos", title: "نقطة البيع", icon: "🧾", menus: [
     { title: "طلبات نقطة البيع", model: "pos.order", desc: "مبيعات الكاشير" },
+    { title: "📦 طلبات النواقص", model: "stock.requisition", desc: "طلب نواقص الفرع وإرساله للمخزن" },
     { title: "الجلسات", model: "pos.session" },
   ]},
   { id: "contacts", title: "جهات الاتصال", icon: "👥", menus: [
@@ -1567,6 +1569,34 @@ async function openForm(model, id, menu) {
       else toast("لا توجد كمية مطلوبة — الرصيد فوق الحد الأدنى");
     } catch (e) { toast(e.message, true); }
   } }, "🛒 إنشاء طلب شراء"));
+  if (hasMethod(model, "action_generate")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      const n = await rpc("stock.requisition", "action_generate", [id]);
+      toast("تم توليد " + n + " سطر من النواقص ✔");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "📥 توليد من النواقص"));
+  if (hasMethod(model, "action_send")) foot.appendChild(el("button", { class: "btn primary", onclick: async () => {
+    try {
+      await rpc("stock.requisition", "action_send", [id]);
+      toast("تم إرسال الطلب للمخزن ✔");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "📤 إرسال للمخزن"));
+  if (hasMethod(model, "action_fulfill")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      await rpc("stock.requisition", "action_fulfill", [id]);
+      toast("تم تجهيز إذن النقل للفرع ✔");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "🚚 تجهيز النقل للفرع"));
+  if (hasMethod(model, "action_cancel")) foot.appendChild(el("button", { class: "btn danger", onclick: async () => {
+    try {
+      await rpc("stock.requisition", "action_cancel", [id]);
+      toast("تم إلغاء الطلب");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "إلغاء الطلب"));
   if (hasMethod(model, "action_setup_branch")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
     try {
       const r = await rpc("res.branch", "action_setup_branch", [id]);
@@ -1814,7 +1844,7 @@ const MODEL_AR = {
   "purchase.pricelist": "قوائم أسعار الموردين", "purchase.pricelist.line": "بنود أسعار المورد",
   "stock.picking": "أذونات النقل", "stock.move": "حركات المخزون",
   "stock.inventory": "الجرد", "stock.inventory.line": "بنود الجرد",
-  "stock.reordering.rule": "قواعد إعادة الطلب", "stock.scrap": "الهدر",
+  "stock.reordering.rule": "قواعد إعادة الطلب", "stock.requisition": "طلبات النواقص", "stock.scrap": "الهدر",
   "stock.putaway.rule": "قواعد الإيداع",
   "mrp.production": "أوامر الإنتاج", "mrp.production.line": "بنود أمر الإنتاج",
   "mrp.workorder": "أوامر التشغيل", "mrp.workcenter": "مراكز العمل",
@@ -2376,6 +2406,7 @@ const CUSTOM_METHODS = {
   "stock.picking": ["action_confirm","action_reserve","action_done"],
   "stock.inventory": ["action_start","action_validate"],
   "stock.reordering.rule": ["action_order"],
+  "stock.requisition": ["action_generate", "action_send", "action_fulfill", "action_done", "action_cancel"],
   "stock.scrap": ["action_done"],
   "mrp.production": ["action_confirm","action_start","action_done","action_post_cost","action_create_issue"],
   "mrp.bom": ["recompute_cost"],
