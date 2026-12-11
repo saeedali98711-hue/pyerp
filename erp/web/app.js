@@ -122,7 +122,7 @@ const APPS = [
     { title: "🏢 أداء الفروع", report: "branches" },
   ]},
   { id: "pos", title: "نقطة البيع", icon: "🧾", menus: [
-    { title: "🧾 شاشة البيع (كاشير)", custom: "pos_screen", desc: "لمس وباركود" },
+    { title: "🧾 شاشة البيع (كاشير)", custom: "pos_screen", desc: "مسح باركود بالكاميرا" },
     { title: "طلبات نقطة البيع", model: "pos.order", desc: "مبيعات الكاشير" },
     { title: "📦 طلبات النواقص", model: "stock.requisition", desc: "طلب نواقص الفرع وإرساله للمخزن" },
     { title: "الجلسات", model: "pos.session" },
@@ -360,6 +360,7 @@ function catalogGroups() {
 }
 
 function renderSidebar(app) {
+  stopPosCamera();
   const sb = document.getElementById("sidebar");
   if (!sb) return;
   sb.innerHTML = "";
@@ -793,6 +794,62 @@ async function openImport() {
   content.appendChild(wrap);
 }
 
+function stopPosCamera() {
+  try { if (window.__posStopCam) window.__posStopCam(); } catch (e) {}
+}
+
+async function findProductByBarcode(code, cache) {
+  code = String(code || "").trim();
+  if (!code) return null;
+  if (cache) {
+    const hit = cache.find(x => String(x.barcode || "") === code);
+    if (hit) return hit;
+  }
+  const ids = await rpc("product.product", "search", [[["barcode", "=", code]]]);
+  if (!ids.length) return null;
+  const recs = await rpc("product.product", "read", [ids], { fields: ["id", "name", "list_price", "barcode", "categ_id", "standard_price", "qty_available"] });
+  const p = recs && recs[0];
+  if (p && cache && !cache.find(x => x.id === p.id)) cache.push(p);
+  return p || null;
+}
+
+function asIdVal(v) { return Array.isArray(v) ? v[0] : (v || null); }
+
+const SCAN_LINE_MODELS = {
+  "stock.picking": { line: "stock.move", link: "picking_id", qty: "product_uom_qty", defaults: (p, rec) => ({ price_unit: Number(p.standard_price || 0) }) },
+  "stock.inventory": { line: "stock.inventory.line", link: "inventory_id", qty: "counted_qty", defaults: (p, rec) => ({ location_id: asIdVal(rec.location_id), theoretical_qty: Number(p.qty_available || 0) }) },
+  "sale.order": { line: "sale.order.line", link: "order_id", qty: "product_uom_qty", defaults: (p) => ({ price_unit: Number(p.list_price || 0) }) },
+  "purchase.order": { line: "purchase.order.line", link: "order_id", qty: "product_qty", defaults: (p) => ({ price_unit: Number(p.standard_price || 0) }) },
+  "pos.order": { line: "pos.order.line", link: "order_id", qty: "qty", defaults: (p) => ({ price_unit: Number(p.list_price || 0) }) },
+  "stock.requisition": { line: "stock.requisition.line", link: "requisition_id", qty: "qty_needed", defaults: (p) => ({ qty_on_hand: Number(p.qty_available || 0) }) },
+};
+
+async function addScannedLine(model, id, rec, code) {
+  const cfg = SCAN_LINE_MODELS[model];
+  if (!cfg) return null;
+  code = String(code || "").trim();
+  if (!code) return null;
+  const p = await findProductByBarcode(code);
+  if (!p) { toast("منتج غير معروف بالباركود: " + code, true); return null; }
+  const existing = await rpc(cfg.line, "search", [[[cfg.link, "=", id], ["product_id", "=", p.id]]]);
+  if (existing.length) {
+    const cur = await rpc(cfg.line, "read", [existing[0]], { fields: [cfg.qty] });
+    const newQty = Number(((cur && cur[0] || {})[cfg.qty]) || 0) + 1;
+    await rpc(cfg.line, "write", [existing[0], { [cfg.qty]: newQty }]);
+  } else {
+    const vals = Object.assign({}, cfg.defaults(p, rec || {}), { [cfg.link]: id, product_id: p.id, [cfg.qty]: 1 });
+    if (cfg.line === "stock.inventory.line" && !vals.location_id) {
+      try {
+        const locs = await rpc("stock.location", "search", [[["usage", "=", "internal"]]], { limit: 1 });
+        if (locs.length) vals.location_id = locs[0];
+      } catch (e) {}
+    }
+    await rpc(cfg.line, "create", [vals]);
+  }
+  try { await rpc(model, "recompute", [id]); } catch (e) {}
+  return p;
+}
+
 async function openPosScreen() {
   currentModel = null; currentMenuKey = "pos_screen";
   renderSidebar(APPS.find(a => a.id === "pos"));
@@ -802,18 +859,22 @@ async function openPosScreen() {
   const status = el("div", { class: "card-desc", style: "margin-bottom:10px" }, "جاري تجهيز الجلسة…");
   content.appendChild(status);
 
-  let products = [], catNames = {}, activeCat = 0, sessionId = null, lastOrder = null;
+  let products = [], sessionId = null, lastOrder = null;
+  let camStream = null, camTimer = null, camReader = null, camRunning = false;
+  let lastCode = "", lastCodeAt = 0;
   const cart = new Map();
   const money = n => Number(n || 0).toFixed(2);
-  const focusScan = () => { setTimeout(() => { if (scanI) scanI.focus(); }, 30); };
+  const focusScan = () => { if (!camRunning) setTimeout(() => { if (scanI) scanI.focus(); }, 30); };
 
-  const scanI = el("input", { type: "text", class: "pos-scan", placeholder: "📷 امسح باركود المنتج هنا… أو دوس على المنتج", autocomplete: "off" });
+  const scanI = el("input", { type: "text", class: "pos-scan", placeholder: "📷 امسح باركود المنتج بالكاميرا أو اكتبه هنا ثم Enter…", autocomplete: "off" });
   const scanMsg = el("div", { style: "min-height:22px;color:var(--danger);font-weight:700;margin-bottom:8px" });
-  const catsRow = el("div", { class: "pos-cats" });
-  const tilesRow = el("div", { class: "pos-products" });
+  const camBtn = el("button", { class: "btn primary", style: "width:100%;margin-bottom:10px;padding:13px;font-size:15px" }, "📷 تشغيل كاميرا الباركود");
+  const camVideo = el("video", { class: "pos-cam-video", autoplay: "autoplay", playsinline: "playsinline", muted: "muted" });
+  const camWrap = el("div", { class: "pos-cam-wrap", style: "display:none" }, [camVideo]);
+  const todayBox = el("div", { class: "pos-today" });
   const cartBox = el("div", { class: "pos-cart" });
   const screen = el("div", { class: "pos-screen" }, [
-    el("div", {}, [scanI, scanMsg, catsRow, tilesRow]),
+    el("div", {}, [scanI, camBtn, camWrap, scanMsg, todayBox]),
     cartBox,
   ]);
   content.appendChild(screen);
@@ -827,36 +888,12 @@ async function openPosScreen() {
     focusScan();
   }
 
-  function renderTiles() {
-    tilesRow.innerHTML = "";
-    const list = products.filter(p => !activeCat || p.categ_id === activeCat);
-    if (!list.length) {
-      tilesRow.appendChild(el("div", { class: "empty" }, "لا توجد منتجات — أضف منتجاتك بالسعر والباركود من المخزون > المنتجات"));
-      return;
-    }
-    list.forEach(p => {
-      tilesRow.appendChild(el("button", { class: "pos-tile", onclick: () => addToCart(p) }, [
-        el("div", { class: "t-name" }, p.name),
-        el("div", { class: "t-price" }, money(p.list_price)),
-        p.barcode ? el("div", { class: "t-bar" }, "⌗ " + p.barcode) : "",
-      ]));
-    });
-  }
-
-  function renderCats() {
-    catsRow.innerHTML = "";
-    const ids = [...new Set(products.map(p => p.categ_id).filter(Boolean))];
-    const mk = (idv, label) => el("button", { class: "pos-cat" + (activeCat === idv ? " active" : ""), onclick: () => { activeCat = idv; renderCats(); renderTiles(); focusScan(); } }, label);
-    catsRow.appendChild(mk(0, "الكل"));
-    ids.forEach(idv => catsRow.appendChild(mk(idv, catNames[idv] || ("#" + idv))));
-  }
-
   function renderCart() {
     cartBox.innerHTML = "";
     cartBox.appendChild(el("h3", { style: "margin:0 0 8px" }, "🛒 الفاتورة"));
     let total = 0;
     if (!cart.size) {
-      cartBox.appendChild(el("div", { class: "empty" }, "امسح باركود أو دوس على منتجات للبيع"));
+      cartBox.appendChild(el("div", { class: "empty" }, "امسح باركود المنتج بالكاميرا أو اكتبه يدوياً"));
     }
     cart.forEach(it => {
       total += it.qty * it.price;
@@ -887,6 +924,7 @@ async function openPosScreen() {
         lastOrder = oid;
         cart.clear();
         renderCart();
+        await loadToday();
         toast("تم البيع ✔ طلب رقم " + oid);
         payBtn.disabled = false; payBtn.textContent = "💰 دفع وإنهاء البيع";
         const rb = cartBox.querySelector(".pos-receipt");
@@ -902,23 +940,121 @@ async function openPosScreen() {
     cartBox.appendChild(el("button", { class: "btn", style: "width:100%;margin-top:8px", onclick: () => { cart.clear(); renderCart(); focusScan(); } }, "مسح الفاتورة"));
   }
 
-  async function handleScan() {
-    const code = scanI.value.trim();
-    if (!code) return;
-    scanI.value = "";
-    let p = products.find(x => String(x.barcode || "") === code);
-    if (!p) {
-      try {
-        const ids = await rpc("product.product", "search", [[["barcode", "=", code]]]);
-        if (ids.length) p = (await rpc("product.product", "read", [ids], { fields: ["id", "name", "list_price", "barcode", "categ_id"] }))[0];
-      } catch (e) {}
+  async function loadToday() {
+    todayBox.innerHTML = "";
+    todayBox.appendChild(el("h3", { style: "margin:0 0 8px" }, "📅 مبيعات اليوم — الجلسة الحالية"));
+    if (!sessionId) {
+      todayBox.appendChild(el("div", { class: "empty" }, "لا توجد جلسة مفتوحة"));
+      return;
     }
+    try {
+      const ids = await rpc("pos.order", "search", [[["session_id", "=", sessionId], ["state", "=", "done"]]]);
+      if (!ids.length) {
+        todayBox.appendChild(el("div", { class: "empty" }, "لا توجد مبيعات بعد في هذه الجلسة"));
+        return;
+      }
+      const recs = await rpc("pos.order", "read", [ids], { fields: ["id", "name", "amount_total", "date_order"] });
+      recs.sort((a, b) => String(b.date_order || "").localeCompare(String(a.date_order || "")));
+      let sum = 0;
+      recs.forEach(r => {
+        sum += Number(r.amount_total || 0);
+        const time = r.date_order ? String(r.date_order).slice(11, 16) : "";
+        todayBox.appendChild(el("div", { class: "pos-today-row" }, [
+          el("span", {}, (r.name || ("طلب #" + r.id)) + (time ? " · " + time : "")),
+          el("strong", {}, money(r.amount_total)),
+        ]));
+      });
+      todayBox.appendChild(el("div", { class: "pos-total" }, [el("span", {}, "عدد المبيعات: " + recs.length), el("span", {}, money(sum))]));
+    } catch (e) {
+      todayBox.appendChild(el("div", { class: "empty" }, "تعذر تحميل مبيعات اليوم"));
+    }
+  }
+
+  async function handleCode(raw) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    let p = null;
+    try { p = await findProductByBarcode(code, products); } catch (e) {}
     if (!p) {
       scanMsg.textContent = "⚠ منتج غير معروف — الباركود: " + code;
       focusScan();
       return;
     }
     addToCart(p);
+  }
+
+  function onCode(raw) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    const now = Date.now();
+    if (code === lastCode && now - lastCodeAt < 1500) return;
+    lastCode = code; lastCodeAt = now;
+    handleCode(code);
+  }
+
+  function stopCamera() {
+    camRunning = false;
+    if (camTimer) { clearInterval(camTimer); camTimer = null; }
+    if (camReader) { try { camReader.reset(); } catch (e) {} camReader = null; }
+    if (camStream) { camStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); camStream = null; }
+    try { camVideo.srcObject = null; } catch (e) {}
+    camWrap.style.display = "none";
+    camBtn.textContent = "📷 تشغيل كاميرا الباركود";
+  }
+  window.__posStopCam = stopCamera;
+
+  async function startCamera() {
+    if (camRunning) { stopCamera(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      scanMsg.textContent = "الكاميرا غير متاحة في هذا المتصفح — اكتب الباركود يدوياً";
+      return;
+    }
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    } catch (e) {
+      scanMsg.textContent = "تعذر فتح الكاميرا: " + (e.message || String(e)) + " — اكتب الباركود يدوياً";
+      return;
+    }
+    camVideo.srcObject = camStream;
+    camWrap.style.display = "";
+    camRunning = true;
+    camBtn.textContent = "⏹ إيقاف الكاميرا";
+    try { await camVideo.play(); } catch (e) {}
+    if ("BarcodeDetector" in window) {
+      let detector = null;
+      try { detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] }); } catch (e) { detector = null; }
+      if (detector) {
+        camTimer = setInterval(async () => {
+          if (!camRunning) return;
+          try {
+            const codes = await detector.detect(camVideo);
+            if (codes && codes.length) onCode(codes[0].rawValue);
+          } catch (e) {}
+        }, 200);
+      }
+    }
+    if (!camTimer && window.ZXing && ZXing.BrowserMultiFormatReader) {
+      try {
+        camReader = new ZXing.BrowserMultiFormatReader();
+        const pr = camReader.decodeFromVideoElementContinuously(camVideo, (result, err) => {
+          if (result) onCode(result.getText());
+        });
+        if (pr && pr.catch) pr.catch(() => {});
+      } catch (e) {
+        scanMsg.textContent = "تعذر تشغيل قارئ الباركود — اكتب الباركود يدوياً";
+      }
+    }
+    if (!camTimer && !camReader) {
+      scanMsg.textContent = "لا يوجد قارئ باركود متاح في هذا المتصفح — اكتب الباركود يدوياً أو استخدم قارئاً خارجياً";
+    }
+  }
+  camBtn.onclick = () => { if (camRunning) stopCamera(); else startCamera(); };
+
+  async function handleScan() {
+    const code = scanI.value.trim();
+    if (!code) return;
+    scanI.value = "";
+    onCode(code);
   }
   scanI.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); handleScan(); } };
 
@@ -931,20 +1067,14 @@ async function openPosScreen() {
       if (window.__uid && window.__uid > 0) vals.user_id = window.__uid;
       sessionId = await rpc("pos.session", "create", [vals]);
     }
-    status.textContent = sessionId ? ("الجلسة المفتوحة: #" + sessionId + " — امسح الباركود أو دوس على المنتج للبيع") : "لا توجد نقطة بيع مُعدّة — أضف إعدادات نقطة بيع أولاً";
+    status.textContent = sessionId ? ("الجلسة المفتوحة: #" + sessionId + " — امسح باركود المنتج بالكاميرا للبيع") : "لا توجد نقطة بيع مُعدّة — أضف إعدادات نقطة بيع أولاً";
     const pids = await rpc("product.product", "search", [[["sale_ok", "=", true], ["active", "=", true]]]);
-    if (pids.length) products = await rpc("product.product", "read", [pids], { fields: ["id", "name", "list_price", "barcode", "categ_id", "qty_available"] });
-    const catIds = [...new Set(products.map(p => p.categ_id).filter(Boolean))];
-    if (catIds.length) {
-      const cats = await rpc("product.category", "read", [catIds]);
-      cats.forEach(c => { catNames[c.id] = c.name; });
-    }
+    if (pids.length) products = await rpc("product.product", "read", [pids], { fields: ["id", "name", "list_price", "barcode", "categ_id", "standard_price", "qty_available"] });
   } catch (e) {
     status.textContent = "خطأ: " + e.message;
   }
-  renderCats();
-  renderTiles();
   renderCart();
+  await loadToday();
   focusScan();
 }
 
@@ -1360,7 +1490,7 @@ async function openList(menu) {
 }
 
 function listColumns(model, fields) {
-  const preferred = ["name", "ref", "partner_id", "product_id", "code", "login",
+  const preferred = ["name", "ref", "partner_id", "product_id", "code", "barcode", "login",
     "date_order", "date", "state", "amount_total", "qty_available", "list_price",
     "quantity", "user_type", "type"];
   const cols = preferred.filter(f => fields[f]);
@@ -1777,6 +1907,28 @@ async function openForm(model, id, menu) {
   
   // Form tab content
   const formWrap = el("div", { id: "tab-form" });
+  if (id && SCAN_LINE_MODELS[model]) {
+    const scanInput = el("input", { type: "text", class: "scan-input", placeholder: "📷 امسح باركود منتج لإضافته كسطر…", autocomplete: "off" });
+    const scanBtn = el("button", { class: "btn primary", onclick: async () => {
+      const code = scanInput.value.trim();
+      if (!code) return;
+      scanBtn.disabled = true;
+      try {
+        const p = await addScannedLine(model, id, rec, code);
+        if (p) {
+          toast("تمت إضافة: " + p.name + " ✔");
+          closeModal();
+          openForm(model, id, menu);
+        } else {
+          scanInput.value = "";
+          scanInput.focus();
+        }
+      } catch (e) { toast(e.message, true); }
+      scanBtn.disabled = false;
+    } }, "➕ إضافة بالباركود");
+    scanInput.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); scanBtn.click(); } };
+    formWrap.appendChild(el("div", { class: "scan-bar" }, [scanInput, scanBtn]));
+  }
   const formEl = buildForm(model, rec, menu);
   formWrap.appendChild(formEl);
   body.appendChild(formWrap);
