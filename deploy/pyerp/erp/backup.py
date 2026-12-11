@@ -24,10 +24,24 @@ def backup_sqlite(path, outdir):
     return dest
 
 
+def _find_pg_dump(pg_dump=None):
+    """Locate pg_dump: explicit arg -> $PGDUMP -> PATH -> bundled pg/ tree."""
+    if pg_dump or os.environ.get("PGDUMP"):
+        return pg_dump or os.environ["PGDUMP"]
+    found = shutil.which("pg_dump")
+    if found:
+        return found
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cand = os.path.join(root, "pg", "pgsql", "bin", "pg_dump.exe")
+    if os.path.exists(cand):
+        return cand
+    return "pg_dump"
+
+
 def backup_postgres(cfg, outdir, pg_dump=None):
     os.makedirs(outdir, exist_ok=True)
     dest = os.path.join(outdir, f"pyerp_{_stamp()}.sql")
-    pg_dump = pg_dump or os.environ.get("PGDUMP") or "pg_dump"
+    pg_dump = _find_pg_dump(pg_dump)
     cmd = [pg_dump, "-h", str(cfg.get("host", "127.0.0.1")),
            "-p", str(cfg.get("port", 5432)),
            "-U", str(cfg.get("user", "postgres")),
