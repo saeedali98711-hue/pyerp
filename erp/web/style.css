@@ -569,6 +569,9 @@ html.dark .rights-head { color: var(--text); }
   .perm-grid { grid-template-columns: 1fr; padding: 8px; gap: 7px; }
   .perm-item { min-height: 44px; padding: 10px 12px; font-size: 13.5px; }
   .perm-item input { width: 20px; height: 20px; flex-shrink: 0; }
+  .pos-screen { grid-template-columns: 1fr; }
+  .pos-cart { position: static; }
+  .pos-tile { min-height: 92px; }
   .rights-table {
     max-height: 52dvh; overflow-y: auto; overflow-x: hidden;
     border: none; background: transparent; border-radius: 0;

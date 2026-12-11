@@ -122,6 +122,7 @@ const APPS = [
     { title: "🏢 أداء الفروع", report: "branches" },
   ]},
   { id: "pos", title: "نقطة البيع", icon: "🧾", menus: [
+    { title: "🧾 شاشة البيع (كاشير)", custom: "pos_screen", desc: "لمس وباركود" },
     { title: "طلبات نقطة البيع", model: "pos.order", desc: "مبيعات الكاشير" },
     { title: "📦 طلبات النواقص", model: "stock.requisition", desc: "طلب نواقص الفرع وإرساله للمخزن" },
     { title: "الجلسات", model: "pos.session" },
@@ -792,6 +793,161 @@ async function openImport() {
   content.appendChild(wrap);
 }
 
+async function openPosScreen() {
+  currentModel = null; currentMenuKey = "pos_screen";
+  renderSidebar(APPS.find(a => a.id === "pos"));
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  content.appendChild(el("div", { class: "view-head" }, [el("h2", {}, "🧾 شاشة البيع — كاشير الفرع")]));
+  const status = el("div", { class: "card-desc", style: "margin-bottom:10px" }, "جاري تجهيز الجلسة…");
+  content.appendChild(status);
+
+  let products = [], catNames = {}, activeCat = 0, sessionId = null, lastOrder = null;
+  const cart = new Map();
+  const money = n => Number(n || 0).toFixed(2);
+  const focusScan = () => { setTimeout(() => { if (scanI) scanI.focus(); }, 30); };
+
+  const scanI = el("input", { type: "text", class: "pos-scan", placeholder: "📷 امسح باركود المنتج هنا… أو دوس على المنتج", autocomplete: "off" });
+  const scanMsg = el("div", { style: "min-height:22px;color:var(--danger);font-weight:700;margin-bottom:8px" });
+  const catsRow = el("div", { class: "pos-cats" });
+  const tilesRow = el("div", { class: "pos-products" });
+  const cartBox = el("div", { class: "pos-cart" });
+  const screen = el("div", { class: "pos-screen" }, [
+    el("div", {}, [scanI, scanMsg, catsRow, tilesRow]),
+    cartBox,
+  ]);
+  content.appendChild(screen);
+
+  function addToCart(p) {
+    const cur = cart.get(p.id);
+    if (cur) cur.qty += 1;
+    else cart.set(p.id, { id: p.id, name: p.name, price: Number(p.list_price || 0), barcode: p.barcode || "", qty: 1 });
+    scanMsg.textContent = "";
+    renderCart();
+    focusScan();
+  }
+
+  function renderTiles() {
+    tilesRow.innerHTML = "";
+    const list = products.filter(p => !activeCat || p.categ_id === activeCat);
+    if (!list.length) {
+      tilesRow.appendChild(el("div", { class: "empty" }, "لا توجد منتجات — أضف منتجاتك بالسعر والباركود من المخزون > المنتجات"));
+      return;
+    }
+    list.forEach(p => {
+      tilesRow.appendChild(el("button", { class: "pos-tile", onclick: () => addToCart(p) }, [
+        el("div", { class: "t-name" }, p.name),
+        el("div", { class: "t-price" }, money(p.list_price)),
+        p.barcode ? el("div", { class: "t-bar" }, "⌗ " + p.barcode) : "",
+      ]));
+    });
+  }
+
+  function renderCats() {
+    catsRow.innerHTML = "";
+    const ids = [...new Set(products.map(p => p.categ_id).filter(Boolean))];
+    const mk = (idv, label) => el("button", { class: "pos-cat" + (activeCat === idv ? " active" : ""), onclick: () => { activeCat = idv; renderCats(); renderTiles(); focusScan(); } }, label);
+    catsRow.appendChild(mk(0, "الكل"));
+    ids.forEach(idv => catsRow.appendChild(mk(idv, catNames[idv] || ("#" + idv))));
+  }
+
+  function renderCart() {
+    cartBox.innerHTML = "";
+    cartBox.appendChild(el("h3", { style: "margin:0 0 8px" }, "🛒 الفاتورة"));
+    let total = 0;
+    if (!cart.size) {
+      cartBox.appendChild(el("div", { class: "empty" }, "امسح باركود أو دوس على منتجات للبيع"));
+    }
+    cart.forEach(it => {
+      total += it.qty * it.price;
+      const line = el("div", { class: "pos-line" }, [
+        el("div", { class: "l-name" }, [it.name, el("small", {}, money(it.price) + " × " + it.qty + " = " + money(it.qty * it.price))]),
+        el("div", { class: "pos-qty" }, [
+          el("button", { onclick: () => { it.qty--; if (it.qty <= 0) cart.delete(it.id); renderCart(); focusScan(); } }, "−"),
+          el("strong", {}, String(it.qty)),
+          el("button", { onclick: () => { it.qty++; renderCart(); focusScan(); } }, "+"),
+        ]),
+        el("button", { class: "btn sm danger", onclick: () => { cart.delete(it.id); renderCart(); focusScan(); } }, "✕"),
+      ]);
+      cartBox.appendChild(line);
+    });
+    cartBox.appendChild(el("div", { class: "pos-total" }, [el("span", {}, "الإجمالي"), el("span", {}, money(total))]));
+    const payBtn = el("button", { class: "btn primary pos-pay", onclick: async () => {
+      if (!cart.size) { toast("الفاتورة فارغة", true); return; }
+      payBtn.disabled = true; payBtn.textContent = "جاري الحفظ…";
+      try {
+        if (!sessionId) throw new Error("لا توجد جلسة بيع مفتوحة");
+        const oid = await rpc("pos.order", "create", [{ session_id: sessionId }]);
+        for (const it of cart.values()) {
+          await rpc("pos.order.line", "create", [{ order_id: oid, product_id: it.id, qty: it.qty, price_unit: it.price }]);
+        }
+        await rpc("pos.order", "recompute", [oid]);
+        await rpc("pos.order", "action_pay", [oid]);
+        await rpc("pos.order", "action_done", [oid]);
+        lastOrder = oid;
+        cart.clear();
+        renderCart();
+        toast("تم البيع ✔ طلب رقم " + oid);
+        payBtn.disabled = false; payBtn.textContent = "💰 دفع وإنهاء البيع";
+        const rb = cartBox.querySelector(".pos-receipt");
+        if (rb) rb.style.display = "";
+        focusScan();
+      } catch (e) {
+        toast(e.message, true);
+        payBtn.disabled = false; payBtn.textContent = "💰 دفع وإنهاء البيع";
+      }
+    } }, "💰 دفع وإنهاء البيع");
+    cartBox.appendChild(payBtn);
+    cartBox.appendChild(el("button", { class: "btn pos-receipt", style: "width:100%;margin-top:8px" + (lastOrder ? "" : ";display:none"), onclick: () => { if (lastOrder) printDoc("pos.order", lastOrder); } }, "🖨 طباعة إيصال آخر بيع"));
+    cartBox.appendChild(el("button", { class: "btn", style: "width:100%;margin-top:8px", onclick: () => { cart.clear(); renderCart(); focusScan(); } }, "مسح الفاتورة"));
+  }
+
+  async function handleScan() {
+    const code = scanI.value.trim();
+    if (!code) return;
+    scanI.value = "";
+    let p = products.find(x => String(x.barcode || "") === code);
+    if (!p) {
+      try {
+        const ids = await rpc("product.product", "search", [[["barcode", "=", code]]]);
+        if (ids.length) p = (await rpc("product.product", "read", [ids], { fields: ["id", "name", "list_price", "barcode", "categ_id"] }))[0];
+      } catch (e) {}
+    }
+    if (!p) {
+      scanMsg.textContent = "⚠ منتج غير معروف — الباركود: " + code;
+      focusScan();
+      return;
+    }
+    addToCart(p);
+  }
+  scanI.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); handleScan(); } };
+
+  try {
+    const cfgs = await rpc("pos.config", "search", [[]]);
+    const opened = await rpc("pos.session", "search", [[["state", "=", "opened"]]]);
+    if (opened.length) sessionId = opened[opened.length - 1];
+    else if (cfgs.length) {
+      const vals = { config_id: cfgs[0] };
+      if (window.__uid && window.__uid > 0) vals.user_id = window.__uid;
+      sessionId = await rpc("pos.session", "create", [vals]);
+    }
+    status.textContent = sessionId ? ("الجلسة المفتوحة: #" + sessionId + " — امسح الباركود أو دوس على المنتج للبيع") : "لا توجد نقطة بيع مُعدّة — أضف إعدادات نقطة بيع أولاً";
+    const pids = await rpc("product.product", "search", [[["sale_ok", "=", true], ["active", "=", true]]]);
+    if (pids.length) products = await rpc("product.product", "read", [pids], { fields: ["id", "name", "list_price", "barcode", "categ_id", "qty_available"] });
+    const catIds = [...new Set(products.map(p => p.categ_id).filter(Boolean))];
+    if (catIds.length) {
+      const cats = await rpc("product.category", "read", [catIds]);
+      cats.forEach(c => { catNames[c.id] = c.name; });
+    }
+  } catch (e) {
+    status.textContent = "خطأ: " + e.message;
+  }
+  renderCats();
+  renderTiles();
+  renderCart();
+  focusScan();
+}
+
 async function openBranchesDashboard() {
   currentModel = null; currentMenuKey = "branches_dash";
   renderSidebar(APPS.find(a => a.id === "branches"));
@@ -1050,6 +1206,7 @@ function renderReportTable(wrap, rows) {
 
 async function openList(menu) {
   if (menu.custom === "sessions") return openSessions();
+  if (menu.custom === "pos_screen") return openPosScreen();
   if (menu.custom === "branches_dash") return openBranchesDashboard();
   if (menu.custom === "branch_wizard") return openBranchWizard();
   if (menu.report) return openReport(menu);
