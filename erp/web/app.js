@@ -1567,6 +1567,12 @@ async function openForm(model, id, menu) {
       else toast("لا توجد كمية مطلوبة — الرصيد فوق الحد الأدنى");
     } catch (e) { toast(e.message, true); }
   } }, "🛒 إنشاء طلب شراء"));
+  if (hasMethod(model, "action_setup_branch")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      const r = await rpc("res.branch", "action_setup_branch", [id]);
+      toast((r.created_warehouse || r.created_location) ? "تم تجهيز مستودع وموقع الفرع ✔" : "مستودع الفرع وموقعه جاهزان مسبقاً");
+    } catch (e) { toast(e.message, true); }
+  } }, "🏭 تجهيز مستودع وموقع الفرع"));
   if (hasMethod(model, "action_preview")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_preview", menu) }, "👁 معاينة القالب"));
   if (model === "res.users" && editingId) foot.appendChild(el("button", { class: "btn", onclick: async () => {
     const p = prompt("كلمة المرور الجديدة:");
@@ -2388,6 +2394,7 @@ const CUSTOM_METHODS = {
   "account.move": ["action_post","action_reverse","action_create_credit_note","action_zatca","action_zatca_submit"],
   "account.bank.statement": ["action_open","action_done"],
   "res.partner": ["update_stats"],
+  "res.branch": ["action_setup_branch"],
   "ir.qweb": ["action_preview"],
 };
 const PRINTABLE = { "sale.order":1, "account.move":1, "purchase.order":1, "stock.picking":1, "stock.inventory":1, "pos.order":1 };

@@ -137,6 +137,39 @@ class ResBranch(BaseModel):
     active = f.Boolean(string="نشط", default=True)
     _order = "name"
 
+    @classmethod
+    def action_setup_branch(cls, bid):
+        """Create the branch warehouse + its main internal location if missing."""
+        b = cls.read(bid, load=False)[0]
+        WH = registry.get("stock.warehouse")
+        wh_ids = WH.search([("branch_id", "=", bid)], limit=1)
+        if wh_ids:
+            warehouse_id, created_wh = wh_ids[0], False
+        else:
+            warehouse_id = WH.create({
+                "name": "مستودع " + b["name"],
+                "code": "WH-" + str(b.get("code") or bid).upper(),
+                "branch_id": bid,
+                "company_id": b.get("company_id"),
+            })
+            created_wh = True
+        LOC = registry.get("stock.location")
+        loc_ids = LOC.search([("warehouse_id", "=", warehouse_id),
+                              ("usage", "=", "internal")], limit=1)
+        if loc_ids:
+            location_id, created_loc = loc_ids[0], False
+        else:
+            wh = WH.read(warehouse_id, load=False)[0]
+            location_id = LOC.create({
+                "name": "المخزن الرئيسي",
+                "complete_name": (wh["name"] or "") + " / المخزن الرئيسي",
+                "usage": "internal",
+                "warehouse_id": warehouse_id,
+            })
+            created_loc = True
+        return {"warehouse_id": warehouse_id, "location_id": location_id,
+                "created_warehouse": created_wh, "created_location": created_loc}
+
 
 class ResUser(BaseModel):
     _name = "res.users"
