@@ -2119,14 +2119,14 @@ async function openForm(model, id, menu) {
   if (hasMethod(model, "run")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("run", menu) }, "▶ تشغيل"));
   if (hasMethod(model, "action_open")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_open", menu) }, "فتح"));
   if (hasMethod(model, "action_close")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_close", menu) }, "إغلاق"));
-  if (hasMethod(model, "action_send")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_send", menu) }, "إرسال"));
+  if (hasMethod(model, "action_send") && model !== "stock.requisition") foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_send", menu) }, "إرسال"));
   if (hasMethod(model, "action_authorize")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_authorize", menu) }, "تفويض"));
   if (hasMethod(model, "action_capture")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_capture", menu) }, "تحصيل"));
   if (hasMethod(model, "action_ship")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_ship", menu) }, "شحن"));
   if (hasMethod(model, "action_deliver")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_deliver", menu) }, "تسليم"));
   if (hasMethod(model, "action_post_cost")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_post_cost", menu) }, "ترحيل التكلفة"));
   if (hasMethod(model, "action_create_bill")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_bill", menu) }, "إنشاء فاتورة"));
-  if (hasMethod(model, "action_done")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_done", menu) }, "إنهاء"));
+  if (hasMethod(model, "action_done") && model !== "stock.requisition") foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_done", menu) }, "إنهاء"));
   if (hasMethod(model, "action_pay")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_pay", menu) }, "دفع"));
   if (hasMethod(model, "action_order")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
     try {
@@ -2396,8 +2396,8 @@ async function openForm(model, id, menu) {
 }
 
 const RELATIONAL = ["many2one","one2many","many2many"];
-const O2M_MODELS = { "sale.order":"sale.order.line", "purchase.order":"purchase.order.line", "purchase.pricelist":"purchase.pricelist.line", "product.pricelist":"product.pricelist.item", "account.bank.statement":"account.bank.statement.line", "pos.order":"pos.order.line", "stock.picking":"stock.move", "stock.inventory":"stock.inventory.line", "mrp.production":"mrp.production.line", "mrp.bom":"mrp.bom.line" };
-const O2M_INVERSE = { "sale.order.line":"order_id", "purchase.order.line":"order_id", "purchase.pricelist.line":"pricelist_id", "product.pricelist.item":"pricelist_id", "account.bank.statement.line":"statement_id", "pos.order.line":"order_id", "stock.move":"picking_id", "stock.inventory.line":"inventory_id", "mrp.production.line":"production_id", "mrp.bom.line":"bom_id" };
+const O2M_MODELS = { "sale.order":"sale.order.line", "purchase.order":"purchase.order.line", "purchase.pricelist":"purchase.pricelist.line", "product.pricelist":"product.pricelist.item", "account.bank.statement":"account.bank.statement.line", "pos.order":"pos.order.line", "stock.picking":"stock.move", "stock.inventory":"stock.inventory.line", "mrp.production":"mrp.production.line", "mrp.bom":"mrp.bom.line", "stock.requisition":"stock.requisition.line" };
+const O2M_INVERSE = { "sale.order.line":"order_id", "purchase.order.line":"order_id", "purchase.pricelist.line":"pricelist_id", "product.pricelist.item":"pricelist_id", "account.bank.statement.line":"statement_id", "pos.order.line":"order_id", "stock.move":"picking_id", "stock.inventory.line":"inventory_id", "mrp.production.line":"production_id", "mrp.bom.line":"bom_id", "stock.requisition.line":"requisition_id" };
 
 function buildForm(model, rec, menu) {
   const grid = el("div", { class: "form-grid" });
@@ -2600,7 +2600,7 @@ function renderField(model, fname, f, rec) {
             input.appendChild(o);
           });
         });
-      });
+      }).catch(() => {});
     }
   } else if (f.type === "many2many" && model === "res.users" && fname === "groups") {
     const box = el("div", { class: "perm-grid" });
@@ -2616,7 +2616,7 @@ function renderField(model, fname, f, rec) {
     };
     grpSearch.oninput = applyGrpFilter;
     rpc("res.groups", "search", [[]]).then(ids =>
-      rpc("res.groups", "display_for", [ids])).then(d => {
+      rpc("res.groups", "display_for", [ids]).then(d => {
       ids.forEach(i => {
         const o = el("option", { value: i }, d[i] || ("#" + i));
         if (cur.includes(String(i))) o.selected = true;
@@ -2627,7 +2627,7 @@ function renderField(model, fname, f, rec) {
         box.appendChild(el("label", { class: "perm-item" }, [cb, d[i] || ("#" + i)]));
       });
       applyGrpFilter();
-    });
+    })).catch(() => {});
     wrap.appendChild(grpSearch);
     wrap.appendChild(box);
     wrap.appendChild(sel);
@@ -2636,13 +2636,13 @@ function renderField(model, fname, f, rec) {
     input = el("select", { multiple: true });
     const cur = Array.isArray(val) ? val.map(String) : [];
     rpc(f.comodel, "search", [[]], { limit: 500 }).then(ids =>
-      rpc(f.comodel, "display_for", [ids])).then(d => {
+      rpc(f.comodel, "display_for", [ids]).then(d => {
         ids.forEach(i => {
           const o = el("option", { value: i }, d[i] || ("#" + i));
           if (cur.includes(String(i))) o.selected = true;
           input.appendChild(o);
         });
-      });
+      })).catch(() => {});
   } else {
     const type = (f.type === "float" || f.type === "integer") ? "number" :
                  (f.type === "date" ? "date" : (f.type === "datetime" ? "datetime-local" : "text"));
@@ -2675,6 +2675,8 @@ function lineColumns(o2mName) {
     return [["product_id","المنتج"],["quantity","الكمية"],["lot_id","الدفعة"]];
   if (o2mName === "mrp.bom.line")
     return [["product_id","المنتج"],["quantity","الكمية"],["scrap_factor","هدر %"],["lot_id","الدفعة"]];
+  if (o2mName === "stock.requisition.line")
+    return [["product_id","المنتج"],["qty_needed","الكمية المطلوبة"],["qty_on_hand","المتاح عند الفرع"]];
   return [["product_id","المنتج"],["product_uom_qty","الكمية"],["price_unit","السعر"],["tax_id","الضريبة"],["discount","خصم %"]];
 }
 
@@ -2719,7 +2721,7 @@ function fillProductOptions(inp, selected, after) {
       });
       const nw = el("option", { value: "__new__" }, "➕ منتج جديد…");
       inp.appendChild(nw);
-    });
+    }).catch(() => {});
   inp.onchange = async () => { try {
     if (inp.dataset.lineField === "product_lot_id" && inp.value) {
       const lr = (await rpc("stock.lot", "read", [parseInt(inp.value)]))[0];
@@ -2763,7 +2765,7 @@ function addLine(tbody, cols, o2mName, existing) {
             if (String(existing[fname]) === String(i)) o.selected = true;
             inp.appendChild(o);
           });
-        });
+        }).catch(() => {});
       inp.onchange = async () => { try {
         const box = inp.closest("tr")._inputs;
         if (inp.value) {
@@ -2785,7 +2787,7 @@ function addLine(tbody, cols, o2mName, existing) {
             if (String(existing[fname]) === String(i)) o.selected = true;
             inp.appendChild(o);
           });
-        });
+        }).catch(() => {});
     } else if (fname === "uom_id") {
       inp = el("select");
       inp.appendChild(el("option", { value: "" }, "—"));
@@ -2796,7 +2798,7 @@ function addLine(tbody, cols, o2mName, existing) {
             if (String(existing[fname]) === String(i)) o.selected = true;
             inp.appendChild(o);
           });
-        });
+        }).catch(() => {});
     } else if (fname === "expiration_date" || fname === "production_date") {
       inp = el("input", { type: "date", value: existing[fname] || "" });
     } else {
@@ -2906,6 +2908,7 @@ async function refreshTotals() {
     box.appendChild(totRow("عدد العمليات", lines.length, true));
     return;
   }
+  if (!["sale.order", "purchase.order", "pos.order"].includes(model)) return;
 
   let untaxed = 0, tax = 0;
   for (const ln of lines) {
@@ -3040,7 +3043,7 @@ function previewPdf(model, id) {
 async function openReportDialog(model, res_id) {
   // Fetch available reports for this model
   try {
-    const res = await rpc("ir.actions.report", "report_templates", { model });
+    const res = await rpcSys("report_templates", { model });
     const templates = res.templates || [];
     if (!templates.length) {
       toast("لا توجد تقارير معرفة لهذا النموذج", true);
@@ -3057,7 +3060,7 @@ async function openReportDialog(model, res_id) {
       const btn = el("button", { class: "btn", style: "text-align:right;padding:12px", onclick: async () => {
         dlg.remove();
         try {
-          const result = await rpc("ir.actions.report", "report_render", { report_name: t.key, ids: [res_id] });
+          const result = await rpcSys("report_render", { report_name: t.key, ids: [res_id] });
           if (result.content && result.content_type === "application/pdf") {
             // Download PDF
             const blob = new Blob([Uint8Array.from(atob(result.content), c => c.charCodeAt(0))], { type: "application/pdf" });
