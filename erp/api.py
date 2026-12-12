@@ -427,7 +427,7 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
     if model == "stock.picking" and method == "action_receive_confirm":
         _ok_receive = bool(session) and bool(args) and \
             _as_int(args[0]) in [_as_int(x) for x in _restrict_ids(model, args[:1], session)]
-        if _ok_receive:
+        if _ok_receive and not _is_admin(session):
             _pk = cls.read([_as_int(args[0])], load=False)
             _pk_branch = _pk[0].get("branch_id") if _pk else None
             if not _pk_branch and _pk and _pk[0].get("location_dest_id"):
@@ -439,7 +439,7 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
                     _pk_branch = _whs[0].get("branch_id") if _whs else None
             _ok_receive = bool(_sess_branch) and _as_int(_pk_branch) == _as_int(_sess_branch)
         if not _ok_receive:
-            raise ApiError("استلام التوريدة للفرع نفسه فقط — سجّل دخول مستخدم الفرع المستلم، والمخزن الرئيسي يجهّز التوريدة دون استلامها نيابة عنه", 403)
+            raise ApiError("استلام التوريدة للأدمن أو لمستخدم الفرع المستلم نفسه فقط", 403)
     elif _is_branch_session and model == "stock.picking" and \
             method in ("action_done", "action_confirm", "action_reserve", "action_cancel"):
         raise ApiError("الفرع لا يعتمد أذون النقل بنفسه — المخزن الرئيسي يجهّز التوريدة، والفرع يؤكد الاستلام من شاشة المسح فقط", 403)

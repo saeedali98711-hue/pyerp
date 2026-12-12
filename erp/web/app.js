@@ -986,14 +986,9 @@ async function openBranchReceipt() {
   const isAll = !!(ALLOWED_APPS && ALLOWED_APPS.all);
   let myBranch = window.__branch || null;
   try { myBranch = myBranch || (+localStorage.getItem("pyerp_branch") || null); } catch (e) {}
-  if (isAll) {
-    wrap.appendChild(el("div", { class: "empty" },
-      "📥 استلام التوريدات للفروع فقط: الإنتاج يسلّم المخزن الرئيسي، والمخزن يجهّز التوريدة للفرع، والفرع وحده يؤكد الاستلام بالمسح فيدخل رصيده. سجّل دخول مستخدم الفرع (مثل korba) من الهاتف للاستلام."));
-    return;
-  }
 
   async function ensureBranch() {
-    if (myBranch || !window.__uid || window.__uid <= 0) return myBranch;
+    if (isAll || myBranch || !window.__uid || window.__uid <= 0) return myBranch;
     try {
       const recs = await rpc("res.users", "read", [[window.__uid]], { fields: ["id", "branch_id"] });
       const b = recs && recs[0] ? asIdVal(recs[0].branch_id) : null;
@@ -1013,7 +1008,7 @@ async function openBranchReceipt() {
     let rows = [];
     try {
       const dom = [["picking_type", "=", "internal"], ["state", "not in", ["done", "cancel"]]];
-      if (myBranch) dom.push(["branch_id", "=", myBranch]);
+      if (myBranch && !isAll) dom.push(["branch_id", "=", myBranch]);
       const ids = await rpc("stock.picking", "search", [dom], { limit: 80, order: "id desc" });
       rows = ids.length ? await rpc("stock.picking", "read", [ids], { fields: ["id", "name", "origin", "state", "scheduled_date", "branch_id"] }) : [];
     } catch (e) {
