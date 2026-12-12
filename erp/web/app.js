@@ -2163,6 +2163,13 @@ async function openForm(model, id, menu) {
       closeModal(); openForm(model, id, menu);
     } catch (e) { toast(e.message, true); }
   } }, "🏭 إنشاء أمر الإنتاج"));
+  if (hasMethod(model, "action_create_delivery")) foot.appendChild(el("button", { class: "btn ok", onclick: async () => {
+    try {
+      const pk = await rpc("stock.requisition", "action_create_delivery", [id]);
+      toast("تم إنشاء إذن النقل #" + pk + " للفرع — اعتمده من المخزون ✔");
+      closeModal(); openForm(model, id, menu);
+    } catch (e) { toast(e.message, true); }
+  } }, "🚚 إنشاء نقل للفرع"));
   if (hasMethod(model, "action_cancel")) foot.appendChild(el("button", { class: "btn danger", onclick: async () => {
     try {
       await rpc("stock.requisition", "action_cancel", [id]);
@@ -2992,7 +2999,7 @@ const CUSTOM_METHODS = {
   "stock.picking": ["action_confirm","action_reserve","action_done"],
   "stock.inventory": ["action_start","action_validate"],
   "stock.reordering.rule": ["action_order"],
-  "stock.requisition": ["action_generate", "action_send", "action_fulfill", "action_create_production", "action_done", "action_cancel"],
+  "stock.requisition": ["action_generate", "action_send", "action_fulfill", "action_create_production", "action_create_delivery", "action_done", "action_cancel"],
   "stock.scrap": ["action_done"],
   "mrp.production": ["action_confirm","action_start","action_done","action_post_cost","action_create_issue"],
   "mrp.bom": ["recompute_cost"],

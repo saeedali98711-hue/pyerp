@@ -106,5 +106,54 @@ class BarcodeTrackingTest(unittest.TestCase):
         self.assertEqual(data["produced_by"][0]["components"][0]["qty"], 6.0)
 
 
+    def test_finished_requisition_delivery_to_branch(self):
+        Loc = registry.get("stock.location")
+        main_loc = Loc.create({"name": "مخزن رئيسي تسليم", "usage": "internal"})
+        branch = registry.get("res.branch").create({"name": "فرع اختبار تسليم", "code": "TSTDEL"})
+        wh = registry.get("stock.warehouse").create(
+            {"name": "مستودع فرع التسليم", "code": "TSTD", "branch_id": branch})
+        branch_loc = Loc.create({"name": "مخزن فرع التسليم", "usage": "internal",
+                                 "warehouse_id": wh})
+        finished = self.Product.create({"name": "منتج نهائي تسليم", "tracking": "lot"})
+        component = self.Product.create({"name": "مكون تسليم"})
+        bom = registry.get("mrp.bom").create({"name": "BOM تسليم", "product_id": finished})
+        registry.get("mrp.bom.line").create(
+            {"bom_id": bom, "product_id": component, "quantity": 1})
+        Req = registry.get("stock.requisition")
+        req = Req.create({"request_type": "finished", "branch_id": branch})
+        registry.get("stock.requisition.line").create(
+            {"requisition_id": req, "product_id": finished, "qty_needed": 4})
+        Req.action_send(req)
+        mos = Req.action_create_production(req)
+        MO = registry.get("mrp.production")
+        MO.action_confirm(mos[0])
+        MO.action_done(mos[0])
+        lot_id = MO.read(mos[0], load=False)[0]["lot_id"]
+        self.assertTrue(lot_id)
+        Quant = registry.get("stock.quant")
+        def qty_at(loc):
+            total = 0.0
+            for q in Quant.search([("product_lot_id", "=", lot_id),
+                                   ("location_id", "=", loc)]):
+                total += Quant.read(q, load=False)[0]["quantity"] or 0
+            return total
+        self.assertEqual(qty_at(branch_loc), 0.0)
+        total_main = 0.0
+        for q in Quant.search([("product_lot_id", "=", lot_id)]):
+            qr = Quant.read(q, load=False)[0]
+            loc = Loc.read(qr["location_id"], load=False)[0]
+            if loc.get("usage") == "internal" and qr["location_id"] != branch_loc:
+                total_main += qr["quantity"] or 0
+        self.assertEqual(total_main, 4.0, "finished lot should be produced at main first")
+        # cannot close the requisition before shipping it to the branch
+        with self.assertRaises(ValueError):
+            Req.action_done(req)
+        pk = Req.action_create_delivery(req)
+        registry.get("stock.picking").action_done(pk)
+        self.assertEqual(qty_at(branch_loc), 4.0, "branch should receive the lot")
+        Req.action_done(req)
+        self.assertEqual(Req.read(req, load=False)[0]["state"], "done")
+
+
 if __name__ == "__main__":
     unittest.main()

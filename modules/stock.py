@@ -1063,6 +1063,54 @@ class StockRequisition(BaseModel):
         return created
 
     @classmethod
+    def action_create_delivery(cls, rid):
+        """After the MO(s) are done: ship the finished lots from the main
+        warehouse to the branch (internal transfer إذن نقل للفرع)."""
+        r = cls.read(rid, load=False)[0]
+        if r["state"] != "prepared":
+            raise ValueError("إنشاء النقل متاح بعد تجهيز الطلب (إنشاء أمر الإنتاج أولاً).")
+        if not r.get("production_ids"):
+            raise ValueError("هذا الطلب بلا أوامر إنتاج — حوّله لإنتاج أولاً أو جهّز النقل من النواقص.")
+        mos = registry.get("mrp.production").read(r["production_ids"], load=False)
+        if not all(m["state"] == "done" for m in mos):
+            raise ValueError("أمر الإنتاج لم يكتمل بعد — أكمله من الإنتاج أولاً ثم أنشئ النقل.")
+        if r.get("picking_id"):
+            return r["picking_id"]
+        dest = r.get("location_dest_id") or cls._branch_location(r.get("branch_id"))
+        if not dest:
+            raise ValueError("حدد مخزن الفرع (الوجهة) أولاً.")
+        src = r.get("location_id")
+        if not src or src == dest:
+            for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
+                if lid != dest:
+                    src = lid
+                    break
+        if not src:
+            raise ValueError("حدد مخزن الإرسال الرئيسي أولاً.")
+        Picking = registry.get("stock.picking")
+        Move = registry.get("stock.move")
+        pk = Picking.create({
+            "picking_type": "internal",
+            "origin": r["name"],
+            "branch_id": r.get("branch_id"),
+            "location_id": src,
+            "location_dest_id": dest,
+        })
+        for mo in mos:
+            Move.create({
+                "picking_id": pk,
+                "product_id": mo["product_id"],
+                "product_lot_id": mo.get("lot_id"),
+                "product_uom_qty": mo["quantity"] or 0.0,
+                "location_id": src,
+                "location_dest_id": dest,
+                "name": "تسليم إنتاج للفرع " + (r["name"] or ""),
+            })
+        Picking.action_confirm(pk)
+        cls.write(rid, {"picking_id": pk, "location_id": src})
+        return pk
+
+    @classmethod
     def action_done(cls, rid):
         r = cls.read(rid, load=False)[0]
         if r["state"] != "prepared":
@@ -1072,6 +1120,11 @@ class StockRequisition(BaseModel):
                 r["production_ids"], load=False)
             if not all(m["state"] == "done" for m in mos):
                 raise ValueError("أمر الإنتاج لم يكتمل بعد — أكمله من الإنتاج أولاً.")
+            if not r.get("picking_id"):
+                raise ValueError("أنشئ إذن النقل للفرع أولاً (زر إنشاء نقل للفرع).")
+            pk = registry.get("stock.picking").read(r["picking_id"], load=False)
+            if not pk or pk[0]["state"] != "done":
+                raise ValueError("لم يُسلّم المنتج للفرع بعد — اعتمد إذن النقل من المخزون أولاً.")
         else:
             pk = registry.get("stock.picking").read(r["picking_id"], load=False) \
                 if r.get("picking_id") else []
