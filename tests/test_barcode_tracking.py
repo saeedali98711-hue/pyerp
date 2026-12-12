@@ -153,6 +153,78 @@ class BarcodeTrackingTest(unittest.TestCase):
         self.assertEqual(qty_at(branch_loc), 4.0, "branch should receive the lot")
         Req.action_done(req)
         self.assertEqual(Req.read(req, load=False)[0]["state"], "done")
+    def test_branch_phone_receipt_counts_shortage_and_extra(self):
+        Loc = registry.get("stock.location")
+        Quant = registry.get("stock.quant")
+        main_loc = Loc.create({"name": "مخزن رئيسي استلام فرع", "usage": "internal"})
+        branch = registry.get("res.branch").create({"name": "فرع اختبار استلام", "code": "TSTRCV"})
+        wh = registry.get("stock.warehouse").create(
+            {"name": "مستودع فرع الاستلام", "code": "TSTR", "branch_id": branch})
+        branch_loc = Loc.create({"name": "مخزن فرع الاستلام", "usage": "internal",
+                                 "warehouse_id": wh})
+        prod_a = self.Product.create({"name": "منتج استلام أ", "tracking": "lot"})
+        prod_b = self.Product.create({"name": "منتج استلام ب"})
+        prod_c = self.Product.create({"name": "منتج استلام ج"})
+        prod_d = self.Product.create({"name": "منتج استلام د"})
+        lot_a = self.Lot.create({"name": "LOT-RCV-A", "product_id": prod_a})
+        Quant.create({"product_id": prod_a, "product_lot_id": lot_a,
+                      "location_id": main_loc, "quantity": 10})
+        Quant.create({"product_id": prod_b, "location_id": main_loc, "quantity": 5})
+        Quant.create({"product_id": prod_c, "location_id": main_loc, "quantity": 7})
+
+        def qty_at(pid, loc, lot=None):
+            dom = [("product_id", "=", pid), ("location_id", "=", loc)]
+            if lot:
+                dom.append(("product_lot_id", "=", lot))
+            total = 0.0
+            for q in Quant.search(dom):
+                total += Quant.read(q, load=False)[0]["quantity"] or 0
+            return total
+
+        Picking = registry.get("stock.picking")
+        Move = registry.get("stock.move")
+        pk = Picking.create({"picking_type": "internal", "branch_id": branch,
+                             "location_id": main_loc, "location_dest_id": branch_loc})
+        Move.create({"picking_id": pk, "product_id": prod_a, "product_lot_id": lot_a,
+                     "product_uom_qty": 10, "location_id": main_loc,
+                     "location_dest_id": branch_loc})
+        Move.create({"picking_id": pk, "product_id": prod_b, "product_uom_qty": 5,
+                     "location_id": main_loc, "location_dest_id": branch_loc})
+        Move.create({"picking_id": pk, "product_id": prod_c, "product_uom_qty": 7,
+                     "location_id": main_loc, "location_dest_id": branch_loc})
+        Picking.action_confirm(pk)
+        with self.assertRaises(ValueError):
+            Picking.action_receive_confirm(
+                pk, [{"product_id": prod_a, "lot_id": lot_a, "qty": -1}])
+        result = Picking.action_receive_confirm(pk, [
+            {"product_id": prod_a, "lot_id": lot_a, "qty": 6},
+            {"product_id": prod_a, "lot_id": lot_a, "qty": 4},
+            {"product_id": prod_b, "qty": 3},
+            {"product_id": prod_d, "qty": 2},
+        ])
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["total_counted"], 15.0)
+        self.assertEqual(result["extra_lines"], 1)
+        short = dict((s["product_id"], s) for s in result["shortages"])
+        self.assertEqual(short[prod_b]["missing"], 2.0)
+        self.assertEqual(short[prod_c]["missing"], 7.0)
+        self.assertEqual(qty_at(prod_a, branch_loc, lot_a), 10.0)
+        self.assertEqual(qty_at(prod_b, branch_loc), 3.0)
+        self.assertEqual(qty_at(prod_c, branch_loc), 0.0)
+        self.assertEqual(qty_at(prod_d, branch_loc), 2.0)
+        self.assertEqual(qty_at(prod_a, main_loc, lot_a), 0.0)
+        self.assertEqual(qty_at(prod_b, main_loc), 2.0)
+        self.assertEqual(qty_at(prod_c, main_loc), 7.0)
+        with self.assertRaises(ValueError):
+            Picking.action_receive_confirm(
+                pk, [{"product_id": prod_b, "qty": 1}])
+        other_loc = Loc.create({"name": "مخزن داخلي بلا فرع", "usage": "internal"})
+        pk2 = Picking.create({"picking_type": "internal",
+                              "location_id": main_loc, "location_dest_id": other_loc})
+        Move.create({"picking_id": pk2, "product_id": prod_b, "product_uom_qty": 1,
+                     "location_id": main_loc, "location_dest_id": other_loc})
+        with self.assertRaises(ValueError):
+            Picking.action_receive_confirm(pk2, [{"product_id": prod_b, "qty": 1}])
 
 
 if __name__ == "__main__":

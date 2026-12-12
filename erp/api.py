@@ -408,6 +408,29 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
         return cls.display_for(ids)
 
     # custom method on the model
+    if model == "stock.picking" and method == "action_receive_confirm":
+        def _as_int(v):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return -1
+        _ok_receive = bool(session) and bool(args) and \
+            _as_int(args[0]) in [_as_int(x) for x in _restrict_ids(model, args[:1], session)]
+        if _ok_receive and not _is_admin(session):
+            _br = _session_branch(session)
+            if _br:
+                _pk = cls.read([_as_int(args[0])], load=False)
+                _pk_branch = _pk[0].get("branch_id") if _pk else None
+                if not _pk_branch and _pk and _pk[0].get("location_dest_id"):
+                    _locs = registry.get("stock.location").read(
+                        _pk[0]["location_dest_id"], load=False)
+                    if _locs and _locs[0].get("warehouse_id"):
+                        _whs = registry.get("stock.warehouse").read(
+                            _locs[0]["warehouse_id"], load=False)
+                        _pk_branch = _whs[0].get("branch_id") if _whs else None
+                _ok_receive = _as_int(_pk_branch) == _as_int(_br)
+        if not _ok_receive:
+            raise ApiError("لا تملك صلاحية استلام هذا الإذن", 403)
     fn = getattr(cls, method, None)
     if fn is None or method.startswith("_"):
         raise ApiError(f"Method {method} not found on {model}", 404)

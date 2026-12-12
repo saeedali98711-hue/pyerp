@@ -459,6 +459,21 @@ html.dark .rights-head { color: var(--text); }
 .trace-grid .k { color: var(--muted); font-size: 12px; }
 .trace-grid .v { font-weight: 800; font-size: 15px; }
 .trace-bar { font-family: monospace; direction: ltr; }
+.rc-list-card { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px; box-shadow: var(--shadow-sm); }
+.rc-list-card .rc-main { flex: 1; min-width: 0; }
+.rc-progress { height: 12px; background: var(--bg-soft); border-radius: 999px; overflow: hidden; margin: 8px 0 14px; }
+.rc-progress i { display: block; height: 100%; background: linear-gradient(90deg, var(--primary), var(--accent)); transition: width .25s ease; }
+.rc-row { display: flex; align-items: center; gap: 8px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.rc-row .rc-info { flex: 1; min-width: 0; }
+.rc-row .rc-name { font-weight: 800; font-size: 14px; }
+.rc-row .rc-sub { color: var(--muted); font-size: 12px; }
+.rc-qty { display: flex; align-items: center; gap: 4px; }
+.rc-qty button { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-soft); font-size: 18px; font-weight: 800; cursor: pointer; }
+.rc-qty-input { width: 64px; height: 40px; text-align: center; font-size: 16px; font-weight: 800; }
+.rc-confirm { width: 100%; padding: 16px; font-size: 17px; margin-top: 12px; position: sticky; bottom: 10px; }
+.rc-badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 800; background: var(--warn-bg); color: var(--warn-tx); white-space: nowrap; }
+.rc-badge.ok { background: var(--ok-bg); color: var(--ok-tx); }
+.rc-badge.bad { background: var(--bad-bg); color: var(--bad-tx); }
 .rights-act { display: none; }
 .perm-search { width: 100%; padding: 9px 12px; margin-bottom: 8px; font-size: 16px; }
 .rights-groups { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -606,6 +621,8 @@ html.dark .rights-head { color: var(--text); }
   .perm-item { min-height: 44px; padding: 10px 12px; font-size: 13.5px; }
   .perm-item input { width: 20px; height: 20px; flex-shrink: 0; }
   .pos-screen { grid-template-columns: 1fr; }
+  .rc-row { flex-wrap: wrap; }
+  .rc-qty { margin-inline-start: auto; }
   .pos-cart { position: static; }
   .pos-tile { min-height: 92px; }
   .rights-table {

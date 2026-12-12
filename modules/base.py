@@ -191,9 +191,11 @@ class ResBranch(BaseModel):
             raise ValueError("اسم الدخول مستخدم من قبل: " + login)
         can_sell = bool(vals.get("can_sell", True))
         can_shortage = bool(vals.get("can_shortage", True))
+        can_receive = vals.get("can_receive")
+        can_receive = can_shortage if can_receive is None else bool(can_receive)
         can_stock = bool(vals.get("can_stock_view", False))
-        if not can_sell and not can_shortage:
-            raise ValueError("اختر صلاحية واحدة على الأقل للفرع (بيع أو طلبات).")
+        if not can_sell and not can_shortage and not can_receive:
+            raise ValueError("اختر صلاحية واحدة على الأقل للفرع (بيع أو طلبات أو استلام).")
 
         def acc(r=False, w=False, c=False):
             return {"read": r, "write": w, "create": c, "unlink": False}
@@ -206,7 +208,7 @@ class ResBranch(BaseModel):
             "account.journal": acc(r=True),
         }
         apps = []
-        if can_sell or can_shortage:
+        if can_sell or can_shortage or can_receive:
             apps.append("pos")
         if can_sell:
             rights.update({
@@ -220,6 +222,13 @@ class ResBranch(BaseModel):
             rights.update({
                 "stock.requisition": acc(True, True, True),
                 "stock.requisition.line": acc(True, True, True),
+                "stock.location": acc(r=True),
+            })
+        if can_receive:
+            rights.update({
+                "stock.picking": acc(True, True, False),
+                "stock.move": acc(r=True),
+                "stock.lot": acc(r=True),
                 "stock.location": acc(r=True),
             })
         if can_stock:

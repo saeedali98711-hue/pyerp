@@ -450,6 +450,199 @@ class StockPicking(BaseModel):
         return True
 
     @classmethod
+    def _dest_branch_id(cls, picking):
+        if picking.get("branch_id"):
+            return picking["branch_id"]
+        dest = picking.get("location_dest_id")
+        if not dest:
+            return None
+        locs = registry.get("stock.location").read(dest, load=False)
+        if not locs or not locs[0].get("warehouse_id"):
+            return None
+        whs = registry.get("stock.warehouse").read(locs[0]["warehouse_id"], load=False)
+        return whs[0].get("branch_id") if whs else None
+
+    @classmethod
+    def action_receive_confirm(cls, oid, counts=None):
+        """Branch phone receipt: apply physically scanned counts to an
+        internal transfer destined to a branch, then close the picking.
+        counts items: {"product_id": id, "lot_id": id|None, "qty": n}.
+        Expected moves that were not scanned are zeroed (nothing moves
+        for them); scanned products/lots not expected create extra moves.
+        """
+        try:
+            oid = int(oid)
+        except (TypeError, ValueError):
+            raise ValueError("إذن نقل غير صالح.")
+        found = cls.read(oid, load=False)
+        if not found:
+            raise ValueError("إذن النقل غير موجود.")
+        picking = found[0]
+        if picking.get("state") in ("done", "cancel"):
+            raise ValueError("تم اعتماد أو إلغاء هذا الإذن من قبل — لا يمكن استلامه مرة أخرى.")
+        if picking.get("picking_type") != "internal":
+            raise ValueError("استلام الفرع متاح فقط لتحويلات النقل الداخلي الواردة إلى الفرع.")
+        branch_id = cls._dest_branch_id(picking)
+        if not branch_id:
+            raise ValueError("هذا الإذن ليس توريدة لفرع — أذونات الفروع تُنشأ من طلبات النواقص أو تسليم الإنتاج.")
+        src = picking.get("location_id")
+        dst = picking.get("location_dest_id")
+        if not src or not dst or src == dst:
+            raise ValueError("حدد مخزن الإرسال ومخزن الفرع (الوجهة) على الإذن أولاً.")
+        Prod = registry.get("product.product")
+        Lot = registry.get("stock.lot")
+        entries = {}
+
+        def _add_entry(pid, lot, qty):
+            try:
+                qty = float(qty or 0)
+            except (TypeError, ValueError):
+                raise ValueError("كمية غير صالحة في بنود الاستلام.")
+            if qty < 0:
+                raise ValueError("لا يمكن استلام كمية سالبة.")
+            if qty == 0:
+                return
+            key = (pid, lot)
+            entries[key] = entries.get(key, 0.0) + qty
+
+        if isinstance(counts, dict):
+            raw_items = []
+            for k, v in counts.items():
+                if isinstance(v, dict):
+                    raw_items.append((k, v.get("lot_id") or v.get("product_lot_id"),
+                                      v.get("qty", v.get("quantity", v.get("counted_qty")))))
+                else:
+                    raw_items.append((k, None, v))
+        elif isinstance(counts, (list, tuple)):
+            raw_items = []
+            for it in counts:
+                if not isinstance(it, dict):
+                    raise ValueError("بنود الاستلام يجب أن تكون قائمة بمنتج وكمية.")
+                raw_items.append((it.get("product_id") or it.get("pid"),
+                                  it.get("lot_id") or it.get("product_lot_id"),
+                                  it.get("qty", it.get("quantity", it.get("counted_qty")))))
+        else:
+            raise ValueError("بنود الاستلام مطلوبة — امسح المنتجات أولاً.")
+        for pid_raw, lot_raw, qty in raw_items:
+            try:
+                pid = int(pid_raw)
+            except (TypeError, ValueError):
+                raise ValueError("بند استلام بلا منتج صالح.")
+            lot = None
+            if lot_raw:
+                try:
+                    lot = int(lot_raw)
+                except (TypeError, ValueError):
+                    raise ValueError("دفعة غير صالحة في بنود الاستلام.")
+            precs = Prod.read(pid, load=False)
+            if not precs:
+                raise ValueError("منتج الاستلام غير موجود: #%s" % pid)
+            if lot:
+                lrecs = Lot.read(lot, load=False)
+                if not lrecs:
+                    raise ValueError("دفعة الاستلام غير موجودة: #%s" % lot)
+                if lrecs[0].get("product_id") != pid:
+                    raise ValueError("الدفعة الممسوحة لا تخص هذا المنتج.")
+            _add_entry(pid, lot, qty)
+        if not entries:
+            raise ValueError("لم تُمسح أي منتجات — امسح باركود المنتجات أولاً ثم أكّد الاستلام.")
+        Move = registry.get("stock.move")
+        moves = []
+        for mid in Move.search([("picking_id", "=", oid)], order="id"):
+            mr = Move.read(mid, load=False)
+            if mr:
+                moves.append(mr[0])
+        assigned = dict((m["id"], 0.0) for m in moves)
+        extra = {}
+        by_product = {}
+        for m in moves:
+            by_product.setdefault(m["product_id"], []).append(m)
+        for (pid, lot), qty in entries.items():
+            if lot:
+                exact = [m for m in by_product.get(pid, [])
+                         if m.get("product_lot_id") == lot]
+                if exact:
+                    assigned[exact[0]["id"]] += qty
+                else:
+                    extra[(pid, lot)] = extra.get((pid, lot), 0.0) + qty
+                continue
+            cands = by_product.get(pid, [])
+            if not cands:
+                extra[(pid, lot)] = extra.get((pid, lot), 0.0) + qty
+                continue
+            rem = qty
+            for m in cands:
+                if rem <= 0:
+                    break
+                room = (m["product_uom_qty"] or 0.0) - assigned[m["id"]]
+                if room > 0:
+                    take = min(room, rem)
+                    assigned[m["id"]] += take
+                    rem -= take
+            if rem > 0:
+                assigned[cands[-1]["id"]] += rem
+        received = []
+        shortages = []
+
+        def _prod_name(pid):
+            pr = Prod.read(pid, load=False)
+            return (pr[0].get("name") or ("#%s" % pid)) if pr else ("#%s" % pid)
+
+        def _apply_move(mid, pid, lot, qty, expected, name_note):
+            if qty and not lot:
+                pr = Prod.read(pid, load=False)
+                if pr and pr[0].get("tracking") in ("lot", "serial"):
+                    lot = _fefo_lot(pid, src)
+            price = 0.0
+            if mid:
+                mr = Move.read(mid, load=False)
+                price = (mr[0].get("price_unit") or 0.0) if mr else 0.0
+                if not price:
+                    pr = Prod.read(pid, load=False)
+                    price = (pr[0].get("standard_price") or 0.0) if pr else 0.0
+                vals = {"product_uom_qty": qty, "price_unit": price, "state": "done"}
+                if lot:
+                    vals["product_lot_id"] = lot
+                Move.write(mid, vals)
+            else:
+                pr = Prod.read(pid, load=False)
+                price = (pr[0].get("standard_price") or 0.0) if pr else 0.0
+                Move.create({
+                    "picking_id": oid, "product_id": pid, "product_lot_id": lot,
+                    "product_uom_qty": qty, "price_unit": price, "state": "done",
+                    "location_id": src, "location_dest_id": dst, "name": name_note,
+                })
+            if qty:
+                _adjust_quant(pid, lot, src, -qty, price, picking.get("name") or "")
+                _adjust_quant(pid, lot, dst, qty, price, picking.get("name") or "")
+            received.append({"product_id": pid, "product": _prod_name(pid),
+                             "lot_id": lot, "qty": qty, "expected": expected})
+            if expected is not None and qty < expected:
+                shortages.append({"product_id": pid, "product": _prod_name(pid),
+                                  "expected": expected, "counted": qty,
+                                  "missing": round(expected - qty, 3)})
+
+        for m in moves:
+            orig = m["product_uom_qty"] or 0.0
+            if orig:
+                _release_reserved(m["product_id"], orig)
+            _apply_move(m["id"], m["product_id"], m.get("product_lot_id"),
+                        assigned.get(m["id"], 0.0), orig,
+                        "استلام فرع " + (picking.get("name") or ""))
+        for (pid, lot), qty in extra.items():
+            _apply_move(None, pid, lot, qty, 0.0,
+                        "استلام فرع - منتج إضافي " + (picking.get("name") or ""))
+        vals = {"state": "done"}
+        if not picking.get("branch_id") and branch_id:
+            vals["branch_id"] = branch_id
+        cls.write(oid, vals)
+        return {"picking_id": oid, "picking": picking.get("name") or "",
+                "branch_id": branch_id, "state": "done",
+                "received": received, "shortages": shortages,
+                "extra_lines": len(extra),
+                "total_counted": round(sum(e["qty"] for e in received), 3)}
+
+    @classmethod
     def action_cancel(cls, oid):
         picking = cls.read(oid, load=False)[0]
         if picking.get("state") != "done" and picking.get("picking_type") != "incoming":
