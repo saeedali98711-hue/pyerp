@@ -184,6 +184,7 @@ class StockMove(BaseModel):
     name = f.Char(string="البيان")
     product_id = f.Many2one("product.product", string="المنتج", required=True)
     product_uom_qty = f.Float(string="الكمية", default=0.0)
+    quantity_done = f.Float(string="الكمية المنفذة", compute="_compute_quantity_done")
     price_unit = f.Float(string="سعر الوحدة", default=0.0)
     product_lot_id = f.Many2one("stock.lot", string="الدفعة/التشغيلة")
     uom_id = f.Many2one("product.uom", string="الوحدة")
@@ -240,6 +241,10 @@ class StockMove(BaseModel):
         return super().create(vals)
 
     @classmethod
+    def _compute_quantity_done(cls, rec):
+        return (rec.get("product_uom_qty") or 0.0) if rec.get("state") == "done" else 0.0
+
+    @classmethod
     def availability(cls, product_id, lot_id=None, location_id=None):
         """On-hand quantity for a product (optionally filtered by lot/location)."""
         if not product_id:
@@ -274,6 +279,7 @@ class StockPicking(BaseModel):
         string="نوع العملية", default="internal")
     origin = f.Char(string="المستند المصدر")
     branch_id = f.Many2one("res.branch", string="الفرع")
+    user_id = f.Many2one("res.users", string="المسؤول")
     location_id = f.Many2one("stock.location", string="موقع المصدر")
     location_dest_id = f.Many2one("stock.location", string="موقع الوجهة")
     scheduled_date = f.Date(string="التاريخ المجدول")
@@ -299,34 +305,32 @@ class StockPicking(BaseModel):
             vals["scheduled_date"] = datetime.date.today().isoformat()
         # auto set source/dest by type if missing
         if ptype == "incoming" and not vals.get("location_dest_id"):
-            loc = registry.get("stock.location").search(
-                [("usage", "=", "internal")], limit=1)
-            vals["location_dest_id"] = loc[0] if loc else None
+            vals["location_dest_id"] = _main_location_id()
             sup = registry.get("stock.location").search(
                 [("usage", "=", "supplier")], limit=1)
             if not vals.get("location_id"):
                 vals["location_id"] = sup[0] if sup else None
         elif ptype == "outgoing" and not vals.get("location_id"):
-            loc = registry.get("stock.location").search(
-                [("usage", "=", "internal")], limit=1)
-            vals["location_id"] = loc[0] if loc else None
+            vals["location_id"] = _main_location_id()
             cus = registry.get("stock.location").search(
                 [("usage", "=", "customer")], limit=1)
             if not vals.get("location_dest_id"):
                 vals["location_dest_id"] = cus[0] if cus else None
         elif ptype == "production":
-            loc = registry.get("stock.location").search(
-                [("usage", "=", "internal")], limit=1)
+            main_loc = _main_location_id()
             if not vals.get("location_id"):
-                vals["location_id"] = loc[0] if loc else None
+                vals["location_id"] = main_loc
             prod = registry.get("stock.location").search(
                 [("usage", "=", "production")], limit=1)
             if not vals.get("location_dest_id"):
-                vals["location_dest_id"] = prod[0] if prod else (loc[0] if loc else None)
+                vals["location_dest_id"] = prod[0] if prod else main_loc
         return super().create(vals)
 
     @classmethod
     def action_confirm(cls, oid):
+        pk = cls.read(oid, load=False)[0]
+        if pk.get("state") in ("done", "cancel"):
+            raise ValueError("لا يمكن تأكيد إذن مكتمل أو ملغي.")
         cls.write(oid, {"state": "ready"})
         cls.apply_routes(oid)
         for mid in registry.get("stock.move").search([("picking_id", "=", oid)]):
@@ -368,11 +372,13 @@ class StockPicking(BaseModel):
             need = mv["product_uom_qty"] or 0.0
             if need <= 0:
                 continue
-            # candidate quants at the source (internal) with available qty
+            # candidate quants at the move's own source location only
+            src_loc = mv.get("location_id") or picks.get("location_id")
+            locs = [src_loc] if src_loc else _internal_location_ids()
             cands = []
             for q in registry.get("stock.quant").search(
                     [("product_id", "=", mv["product_id"]),
-                     ("location_id", "in", internal)]):
+                     ("location_id", "in", locs)]):
                 qr = registry.get("stock.quant").read(q, load=False)[0]
                 avail = (qr["quantity"] or 0) - (qr["reserved"] or 0)
                 if avail > 0:
@@ -395,6 +401,8 @@ class StockPicking(BaseModel):
     def action_done(cls, oid):
         """Apply moves: adjust stock quants (by lot) and product qty (AVCO)."""
         picking = cls.read(oid, load=False)[0]
+        if picking.get("state") in ("done", "cancel"):
+            raise ValueError("تم اعتماد أو إلغاء هذا الإذن من قبل — لا يمكن تنفيذه مرة أخرى.")
         moves = registry.get("stock.move").search([("picking_id", "=", oid)])
         for mid in moves:
             mv = registry.get("stock.move").read(mid, load=False)[0]
@@ -408,7 +416,8 @@ class StockPicking(BaseModel):
             registry.get("stock.move").write(mid, {"state": "done"})
             price = mv["price_unit"] or 0.0
             if picking.get("picking_type") != "incoming":
-                _release_reserved(mv["product_id"], mv["product_uom_qty"] or 0.0)
+                _release_reserved(mv["product_id"], mv["product_uom_qty"] or 0.0,
+                                  mv.get("location_id"))
             _adjust_quant(mv["product_id"], mv["product_lot_id"],
                           mv["location_id"], -mv["product_uom_qty"], price, mv["name"])
             _adjust_quant(mv["product_id"], mv["product_lot_id"],
@@ -625,7 +634,7 @@ class StockPicking(BaseModel):
         for m in moves:
             orig = m["product_uom_qty"] or 0.0
             if orig:
-                _release_reserved(m["product_id"], orig)
+                _release_reserved(m["product_id"], orig, m.get("location_id") or src)
             _apply_move(m["id"], m["product_id"], m.get("product_lot_id"),
                         assigned.get(m["id"], 0.0), orig,
                         "استلام فرع " + (picking.get("name") or ""))
@@ -648,7 +657,8 @@ class StockPicking(BaseModel):
         if picking.get("state") != "done" and picking.get("picking_type") != "incoming":
             for mid in registry.get("stock.move").search([("picking_id", "=", oid)]):
                 mv = registry.get("stock.move").read(mid, load=False)[0]
-                _release_reserved(mv["product_id"], mv["product_uom_qty"] or 0.0)
+                _release_reserved(mv["product_id"], mv["product_uom_qty"] or 0.0,
+                                  mv.get("location_id"))
         cls.write(oid, {"state": "cancel"})
         return True
 
@@ -736,6 +746,9 @@ class StockInventory(BaseModel):
     @classmethod
     def action_validate(cls, oid):
         """Apply counted quantities to stock (create correcting moves)."""
+        inv = cls.read(oid, load=False)[0]
+        if inv.get("state") in ("done", "cancel"):
+            raise ValueError("تم اعتماد أو إلغاء هذا الجرد من قبل.")
         cls.recompute(oid)
         for lid in registry.get("stock.inventory.line").search([("inventory_id", "=", oid)]):
             ln = registry.get("stock.inventory.line").read(lid, load=False)[0]
@@ -802,16 +815,17 @@ def _fifo_issue(product_id, qty):
     return abs(qty) - need, total
 
 
-def _release_reserved(product_id, qty):
-    """Release FEFO reservations for a product (used on done/cancel)."""
+def _release_reserved(product_id, qty, location_id=None):
+    """Release FEFO reservations for a product, at one location if given
+    (used on done/cancel; never releases another location's reservations)."""
     need = qty or 0.0
     if need <= 0 or not product_id:
         return
     Quant = registry.get("stock.quant")
-    internal = _internal_location_ids()
+    locs = [location_id] if location_id else _internal_location_ids()
     cands = []
     for q in Quant.search([("product_id", "=", product_id),
-                           ("location_id", "in", internal)]):
+                           ("location_id", "in", locs)]):
         qr = Quant.read(q, load=False)[0]
         if (qr["reserved"] or 0) > 0:
             exp = ""
@@ -899,6 +913,45 @@ def _internal_location_ids():
     return registry.get("stock.location").search([("usage", "=", "internal")])
 
 
+def _main_location_id():
+    """The MAIN branch warehouse's internal location (fallback: first
+    warehouse, then first internal location). Use everywhere a default
+    stock location is needed instead of an arbitrary first-internal."""
+    Loc = registry.get("stock.location")
+    WH = registry.get("stock.warehouse")
+    Br = registry.get("res.branch")
+    if Br is not None and WH is not None:
+        mb = Br.search([("code", "=", "MAIN")], limit=1)
+        if mb:
+            whs = WH.search([("branch_id", "=", mb[0])], limit=1)
+            if whs:
+                locs = Loc.search([("warehouse_id", "=", whs[0]),
+                                   ("usage", "=", "internal")], limit=1)
+                if locs:
+                    return locs[0]
+        whs = WH.search([], limit=1, order="id")
+        if whs:
+            locs = Loc.search([("warehouse_id", "=", whs[0]),
+                               ("usage", "=", "internal")], limit=1)
+            if locs:
+                return locs[0]
+    locs = Loc.search([("usage", "=", "internal")], limit=1)
+    return locs[0] if locs else None
+
+
+def _branch_location_id(branch_id):
+    """Internal location of a branch's warehouse, or None."""
+    if not branch_id:
+        return None
+    wh = registry.get("stock.warehouse").search(
+        [("branch_id", "=", branch_id)], limit=1)
+    if not wh:
+        return None
+    locs = registry.get("stock.location").search(
+        [("warehouse_id", "=", wh[0]), ("usage", "=", "internal")], limit=1)
+    return locs[0] if locs else None
+
+
 def _sync_lot_qty(lot_id):
     total = 0.0
     internal = _internal_location_ids()
@@ -921,8 +974,6 @@ def _fefo_lot(product_id, location_id=None):
         if qr.get("product_lot_id") and (qr["quantity"] or 0) > 0:
             exp = Lot.read(qr["product_lot_id"], load=False)[0].get("expiration_date") or "9999"
             cands.append((exp, qr["product_lot_id"]))
-    if not cands and location_id:
-        return _fefo_lot(product_id, None)
     cands.sort(key=lambda x: x[0])
     return cands[0][1] if cands else None
 
@@ -1141,14 +1192,16 @@ class StockRequisition(BaseModel):
                 ploc = LOC.search([("usage", "=", "production")], limit=1)
                 vals["location_dest_id"] = ploc[0] if ploc else None
             if not vals.get("location_dest_id"):
-                iloc = LOC.search([("usage", "=", "internal")], limit=1)
-                vals["location_dest_id"] = iloc[0] if iloc else None
+                vals["location_dest_id"] = _main_location_id()
         if not vals.get("location_id"):
-            dest = vals.get("location_dest_id")
-            for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
-                if lid != dest:
-                    vals["location_id"] = lid
-                    break
+            main_loc = _main_location_id()
+            if main_loc and main_loc != vals.get("location_dest_id"):
+                vals["location_id"] = main_loc
+            else:
+                for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
+                    if lid != vals.get("location_dest_id"):
+                        vals["location_id"] = lid
+                        break
         return super().create(vals)
 
     @classmethod
@@ -1160,8 +1213,7 @@ class StockRequisition(BaseModel):
         if r.get("request_type") == "finished":
             raise ValueError("طلبات المنتج النهائي تُضاف يدوياً في السطور ثم تُرسل للإنتاج.")
         dest = r.get("location_dest_id") or cls._branch_location(r.get("branch_id")) \
-            or (registry.get("stock.location").search(
-                [("usage", "=", "internal")], limit=1) or [None])[0]
+            or _main_location_id()
         if not dest:
             raise ValueError("حدد الفرع أو مخزن الفرع أولاً (جهّز مستودع الفرع).")
         if not r.get("location_dest_id"):
@@ -1274,10 +1326,14 @@ class StockRequisition(BaseModel):
             raise ValueError("حدد مخزن الفرع (الوجهة) أولاً.")
         src = r.get("location_id")
         if not src or src == dest:
-            for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
-                if lid != dest:
-                    src = lid
-                    break
+            main_loc = _main_location_id()
+            if main_loc and main_loc != dest:
+                src = main_loc
+            else:
+                for lid in registry.get("stock.location").search([("usage", "=", "internal")]):
+                    if lid != dest:
+                        src = lid
+                        break
         if not src:
             raise ValueError("حدد مخزن الإرسال الرئيسي أولاً.")
         Picking = registry.get("stock.picking")

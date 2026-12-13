@@ -227,7 +227,12 @@ class P1StockAndMrpTest(unittest.TestCase):
             {"product_id": finished, "quantity": 2})
         registry.get("mrp.production.line").create(
             {"production_id": mo, "product_id": component, "quantity": 4})
+        with self.assertRaises(ValueError):
+            registry.get("cost.analysis").post_entry(mo)
+        registry.get("mrp.production").action_done(mo)
         mv_id = registry.get("cost.analysis").post_entry(mo)
+        with self.assertRaises(ValueError):
+            registry.get("cost.analysis").post_entry(mo)
         mv = registry.get("account.move").read(mv_id, load=False)[0]
         self.assertEqual(mv["state"], "posted")
         self.assertAlmostEqual(mv["amount_total"], 100.0)  # 4 x 25 material

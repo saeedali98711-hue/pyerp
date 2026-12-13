@@ -162,6 +162,8 @@ class AccountMove(BaseModel):
     journal_id = f.Many2one("account.journal", string="اليومية", required=True)
     partner_id = f.Many2one("res.partner", string="الشريك")
     company_id = f.Many2one("res.company", string="الشركة")
+    branch_id = f.Many2one("res.branch", string="الفرع")
+    user_id = f.Many2one("res.users", string="المسؤول")
     date = f.Date(string="التاريخ")
     ref = f.Char(string="المرجع")
     state = f.Selection(
@@ -429,6 +431,7 @@ class AccountMove(BaseModel):
             "journal_id": orig["journal_id"],
             "partner_id": orig["partner_id"],
             "company_id": orig.get("company_id"),
+            "branch_id": orig.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": orig.get("name"),
             "state": "posted",
@@ -461,6 +464,7 @@ class AccountMove(BaseModel):
             "journal_id": orig["journal_id"],
             "partner_id": orig["partner_id"],
             "company_id": orig.get("company_id"),
+            "branch_id": orig.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": orig.get("name"),
             "state": "posted",

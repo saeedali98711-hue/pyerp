@@ -336,6 +336,8 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
             br = _session_branch(session)
             if br:
                 vals["branch_id"] = br
+        if "user_id" in cls._fields and not vals.get("user_id") and session:
+            vals["user_id"] = session.get("user_id")
         new_id = cls.create(vals)
         _FIELDS_CACHE.pop(model, None)
         _audit(session, "create", model, new_id, vals)

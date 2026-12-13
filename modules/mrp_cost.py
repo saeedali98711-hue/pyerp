@@ -138,6 +138,12 @@ class CostAnalysis(BaseModel):
     def post_entry(cls, production_id):
         """Create an accounting entry capitalizing the production cost to stock."""
         mo = registry.get("mrp.production").read(production_id, load=False)[0]
+        if mo.get("state") != "done":
+            raise ValueError("ترحيل تكلفة الإنتاج متاح فقط لأوامر الإنتاج المكتملة.")
+        existing = registry.get("account.move").search(
+            [("ref", "=", mo["name"]), ("move_type", "=", "entry")], limit=1)
+        if existing:
+            raise ValueError("تم ترحيل تكلفة هذا الأمر من قبل — الترحيل المكرر ممنوع.")
         mat, labor, overhead, total = cls._order_costs(mo)
         if total <= 0:
             raise ValueError("لا توجد تكلفة لترحيلها")
@@ -155,8 +161,9 @@ class CostAnalysis(BaseModel):
         if not inv or not wip:
             raise ValueError("حسابات المخزون أو تكلفة الإنتاج غير موجودة في شجرة الحسابات")
         mv = registry.get("account.move").create({
-            "name": f"MFG/{registry.get('account.move').search_count([]) + 1:05d}",
+            "name": registry.get("account.move")._next_ref("MFG/"),
             "journal_id": journal[0] if journal else None,
+            "branch_id": mo.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": mo["name"], "state": "posted", "move_type": "entry",
         })
@@ -164,6 +171,19 @@ class CostAnalysis(BaseModel):
             "name": "مخزون تام", "debit": round(total, 2)})
         registry.get("account.move.line").create({"move_id": mv, "account_id": wip,
             "name": "تكلفة إنتاج", "credit": round(total, 2)})
+        qty = mo.get("quantity") or 0.0
+        if qty and mo.get("product_id"):
+            unit = total / qty
+            prod = registry.get("product.product").read(
+                mo["product_id"], load=False)[0]
+            on_hand = prod.get("qty_available") or 0.0
+            old_avg = prod.get("avg_cost") or prod.get("standard_price") or 0.0
+            rest = on_hand - qty
+            blended = ((rest * old_avg) + total) / on_hand if on_hand > 0 else unit
+            registry.get("product.product").write(mo["product_id"], {
+                "avg_cost": round(blended, 4),
+                "standard_price": round(blended, 4),
+            })
         if mo.get("partner_id"):
             registry.get("res.partner").update_stats(mo["partner_id"])
         return mv

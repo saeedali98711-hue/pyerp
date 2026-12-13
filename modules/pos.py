@@ -103,6 +103,7 @@ class PosOrder(BaseModel):
     session_id = f.Many2one("pos.session", string="الجلسة", required=True)
     partner_id = f.Many2one("res.partner", string="العميل")
     branch_id = f.Many2one("res.branch", string="الفرع")
+    user_id = f.Many2one("res.users", string="المسؤول")
     date_order = f.DateTime(string="التاريخ")
     amount_untaxed = f.Float(string="قبل الضريبة", default=0.0)
     amount_tax = f.Float(string="الضريبة", default=0.0)
@@ -199,13 +200,16 @@ class PosOrder(BaseModel):
                     [("warehouse_id", "=", wh[0]), ("usage", "=", "internal")], limit=1)
                 if loc:
                     return loc[0]
-        internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
-        return internal[0] if internal else None
+        from modules.stock import _main_location_id
+        return _main_location_id()
 
     @classmethod
     def action_done(cls, oid):
         """Post: deduct stock and create the invoice/accounting entry."""
         order = cls.read(oid)[0]
+        if order.get("state") in ("done", "cancel"):
+            raise ValueError("تم ترحيل أو إلغاء هذا الطلب من قبل — لا يمكن تنفيذه مرة أخرى.")
+        from modules.stock import _adjust_quant
         internal_id = cls._sale_location(order)
         internal = [internal_id] if internal_id else []
         for lid in registry.get("pos.order.line").search([("order_id", "=", oid)]):
@@ -228,16 +232,9 @@ class PosOrder(BaseModel):
                     cands.sort(key=lambda x: x[0])
                     lot_id = cands[0][1]
                     registry.get("pos.order.line").write(lid, {"lot_id": lot_id})
-            domain = [("product_id", "=", ln["product_id"]),
-                      ("location_id", "=", internal[0])] if internal else []
-            if domain and lot_id:
-                domain.append(("product_lot_id", "=", lot_id))
-            ex = Quant.search(domain, limit=1) if domain else []
-            if ex:
-                qr = Quant.read(ex[0], load=False)[0]
-                Quant.write(ex[0], {"quantity": (qr["quantity"] or 0) - q})
-            registry.get("product.product").write(ln["product_id"],
-                {"qty_available": (prod["qty_available"] or 0) - q})
+            _adjust_quant(ln["product_id"], lot_id,
+                          internal[0] if internal else None, -q,
+                          prod.get("avg_cost") or 0.0, order["name"])
         cls.write(oid, {"state": "done"})
         cls._post_accounting(oid)
         return True
@@ -253,11 +250,12 @@ class PosOrder(BaseModel):
         ar = registry.get("account.account").search([("code", "=", "1000")], limit=1)
         sales = registry.get("account.account").search([("code", "=", "4000")], limit=1)
         mv = registry.get("account.move").create({
-            "name": f"POS/{registry.get('account.move').search_count([]) + 1:05d}",
+            "name": registry.get("account.move")._next_ref("POS/"),
             "journal_id": journal[0] if journal else None,
             "partner_id": order["partner_id"],
+            "branch_id": order.get("branch_id"),
             "date": datetime.datetime.now().isoformat(timespec="seconds")[:10],
-            "ref": order["name"], "state": "posted", "amount_total": round(total, 2),
+            "ref": order["name"], "state": "posted", "move_type": "out_invoice",
         })
         if ar:
             registry.get("account.move.line").create({"move_id": mv, "account_id": ar[0],

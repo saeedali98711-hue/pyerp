@@ -162,6 +162,8 @@ class MrpProduction(BaseModel):
     def action_confirm(cls, oid):
         """Explode BOM into component lines (with scrap), create work orders."""
         mo = cls.read(oid)[0]
+        if mo.get("state") in ("done", "cancel"):
+            raise ValueError("لا يمكن تأكيد أمر إنتاج مكتمل أو ملغي.")
         Line = registry.get("mrp.production.line")
         old = Line.search([("production_id", "=", oid)])
         if old:
@@ -208,11 +210,18 @@ class MrpProduction(BaseModel):
     def action_done(cls, oid):
         """Consume components from stock (by lot) and produce the finished good."""
         mo = cls.read(oid)[0]
-        internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
+        if mo.get("state") in ("done", "cancel"):
+            raise ValueError("تم إنهاء أو إلغاء أمر الإنتاج من قبل — لا يمكن تنفيذه مرة أخرى.")
+        from modules.stock import _adjust_quant, _main_location_id
+        loc = _main_location_id()
+        mat_cost = 0.0
         for lid in registry.get("mrp.production.line").search([("production_id", "=", oid)]):
             ln = registry.get("mrp.production.line").read(lid, load=False)[0]
-            _adjust(ln["product_id"], internal[0] if internal else None,
-                    -(ln["quantity"] or 0), ln["lot_id"])
+            comp = registry.get("product.product").read(ln["product_id"], load=False)[0]
+            unit = comp.get("avg_cost") or comp.get("standard_price") or 0.0
+            mat_cost += (ln["quantity"] or 0.0) * unit
+            _adjust_quant(ln["product_id"], ln["lot_id"], loc,
+                          -(ln["quantity"] or 0), unit, mo["name"])
         lot_id = mo.get("lot_id")
         if not lot_id:
             Lot = registry.get("stock.lot")
@@ -230,8 +239,9 @@ class MrpProduction(BaseModel):
                     "name": mo["name"], "product_id": mo["product_id"],
                     "production_date": datetime.date.today().isoformat(),
                     "expiration_date": exp})
-        _adjust(mo["product_id"], internal[0] if internal else None,
-                mo["quantity"] or 0, lot_id)
+        mo_qty = mo["quantity"] or 0.0
+        _adjust_quant(mo["product_id"], lot_id, loc, mo_qty,
+                      (mat_cost / mo_qty) if mo_qty else 0.0, mo["name"])
         for wo in registry.get("mrp.workorder").search([("production_id", "=", oid)]):
             registry.get("mrp.workorder").write(wo, {"state": "done"})
         cls.write(oid, {"state": "done", "lot_id": lot_id,
@@ -280,19 +290,29 @@ class MrpProduction(BaseModel):
 
     @classmethod
     def plan(cls):
-        """Auto-plan: create draft MOs for products below their reordering min."""
+        """Auto-plan: create draft MOs for products below their reordering min
+        at the rule's own location (branch carried from the rule warehouse)."""
+        from modules.stock import _qty_at_location
         created = []
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
             rule = registry.get("stock.reordering.rule").read(rid, load=False)[0]
             prod = registry.get("product.product").read(rule["product_id"], load=False)[0]
-            on_hand = prod["qty_available"] or 0.0
+            on_hand = _qty_at_location(rule["product_id"], rule["location_id"]) \
+                if rule.get("location_id") else (prod["qty_available"] or 0.0)
             if on_hand < (rule["product_min_qty"] or 0.0):
                 bom = registry.get("mrp.bom").search(
                     [("product_id", "=", rule["product_id"])], limit=1)
                 qty = (rule["product_max_qty"] or 0.0) - on_hand
+                branch_id = None
+                if rule.get("warehouse_id"):
+                    wh = registry.get("stock.warehouse").read(
+                        rule["warehouse_id"], load=False)
+                    if wh:
+                        branch_id = wh[0].get("branch_id")
                 mo = cls.create({"product_id": rule["product_id"],
                                  "bom_id": bom[0] if bom else None,
                                  "quantity": round(qty, 2),
+                                 "branch_id": branch_id,
                                  "workcenter_id": None})
                 created.append(mo)
         return created

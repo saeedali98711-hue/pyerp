@@ -47,6 +47,7 @@ class SaleOrder(BaseModel):
     date_order = f.Date(string="تاريخ الأمر")
     company_id = f.Many2one("res.company", string="الشركة")
     branch_id = f.Many2one("res.branch", string="الفرع")
+    user_id = f.Many2one("res.users", string="المسؤول")
     currency_id = f.Many2one("res.currency", string="العملة")
     pricelist_id = f.Many2one("product.pricelist", string="قائمة الأسعار")
     state = f.Selection(
@@ -137,12 +138,15 @@ class SaleOrder(BaseModel):
             return order["delivery_id"]
         Picking = registry.get("stock.picking")
         Move = registry.get("stock.move")
+        from modules.stock import _branch_location_id, _main_location_id
+        source_loc = _branch_location_id(order.get("branch_id")) or _main_location_id()
         pk = Picking.create({
             "partner_id": order["partner_id"],
             "picking_type": "outgoing",
             "origin": order["name"],
+            "branch_id": order.get("branch_id"),
+            "location_id": source_loc,
         })
-        internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
         customer = registry.get("stock.location").search([("usage", "=", "customer")], limit=1)
         for lid in registry.get("sale.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("sale.order.line").read(lid, load=False)[0]
@@ -152,7 +156,7 @@ class SaleOrder(BaseModel):
                 "product_lot_id": ln.get("lot_id"),
                 "product_uom_qty": ln["product_uom_qty"],
                 "price_unit": ln["price_unit"],
-                "location_id": internal[0] if internal else None,
+                "location_id": source_loc,
                 "location_dest_id": customer[0] if customer else None,
                 "name": f"شحن {order['name']}",
             })
@@ -223,6 +227,8 @@ class SaleOrder(BaseModel):
             "name": cls._next_name().replace("S", "INV"),
             "journal_id": journal[0] if journal else None,
             "partner_id": order["partner_id"],
+            "company_id": order.get("company_id"),
+            "branch_id": order.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": order["name"], "state": "posted", "move_type": "out_invoice",
         })
@@ -328,6 +334,8 @@ class SaleOrder(BaseModel):
             "name": cls._next_name().replace("S", "RINV"),
             "journal_id": orig["journal_id"],
             "partner_id": order["partner_id"],
+            "company_id": orig.get("company_id"),
+            "branch_id": orig.get("branch_id") or order.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": orig.get("name"), "state": "posted", "move_type": "out_refund",
             "reversed_entry_id": order["invoice_id"],

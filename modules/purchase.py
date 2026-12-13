@@ -84,6 +84,7 @@ class PurchaseOrder(BaseModel):
     date_planned = f.Date(string="التاريخ المتوقع")
     company_id = f.Many2one("res.company", string="الشركة")
     branch_id = f.Many2one("res.branch", string="الفرع")
+    user_id = f.Many2one("res.users", string="المسؤول")
     location_dest_id = f.Many2one("stock.location", string="موقع الاستلام")
     currency_id = f.Many2one("res.currency", string="العملة")
     state = f.Selection(
@@ -215,8 +216,8 @@ class PurchaseOrder(BaseModel):
             "location_dest_id": order.get("location_dest_id"),
         })
         sup = registry.get("stock.location").search([("usage", "=", "supplier")], limit=1)
-        internal = registry.get("stock.location").search([("usage", "=", "internal")], limit=1)
-        dest_loc = order.get("location_dest_id") or (internal[0] if internal else None)
+        from modules.stock import _main_location_id
+        dest_loc = order.get("location_dest_id") or _main_location_id()
         for lid in registry.get("purchase.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("purchase.order.line").read(lid, load=False)[0]
             Move.create({
@@ -297,6 +298,8 @@ class PurchaseOrder(BaseModel):
             "name": cls._next_name().replace("P", "BILL"),
             "journal_id": journal[0] if journal else None,
             "partner_id": order["partner_id"],
+            "company_id": order.get("company_id"),
+            "branch_id": order.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": order["name"], "state": "posted", "move_type": "in_invoice",
         })
@@ -372,6 +375,8 @@ class PurchaseOrder(BaseModel):
             "name": cls._next_name().replace("P", "RBILL"),
             "journal_id": orig["journal_id"],
             "partner_id": order["partner_id"],
+            "company_id": orig.get("company_id"),
+            "branch_id": orig.get("branch_id") or order.get("branch_id"),
             "date": datetime.date.today().isoformat(),
             "ref": orig.get("name"), "state": "posted", "move_type": "in_refund",
             "reversed_entry_id": order["invoice_id"],
