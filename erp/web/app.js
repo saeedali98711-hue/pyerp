@@ -1406,6 +1406,8 @@ async function openPosScreen() {
         await rpc("pos.order", "action_pay", [oid]);
         await rpc("pos.order", "action_done", [oid]);
         lastOrder = oid;
+        // print customer receipt automatically after completing the sale
+        printDoc("pos.order", oid);
         cart.clear();
         renderCart();
         await loadToday();
