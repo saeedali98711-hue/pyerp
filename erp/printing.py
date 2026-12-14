@@ -157,6 +157,28 @@ def _prepare_context(model: str, oid: int) -> dict:
     # Read with default load=True to get display fields for many2one relations
     doc = Model.read([oid])[0]
     doc = _resolve_lines(model, doc)
+    # Ensure every line carrying product_id gets a resolved product_id_display
+    # so QWeb templates ($line.product_id_display) show the product/name.
+    Product = registry.get("product.product")
+    _prod_cache = {}
+    for _fld in ("line_ids", "lines", "move_ids"):
+        _lns = doc.get(_fld)
+        if isinstance(_lns, list):
+            for _l in _lns:
+                if isinstance(_l, dict) and _l.get("product_id"):
+                    pid = _l["product_id"]
+                    if isinstance(pid, (list, tuple)):
+                        pid = pid[0] if pid else None
+                    if pid and pid not in _prod_cache:
+                        try:
+                            _pr = Product.read([pid], load=False)[0]
+                            _prod_cache[pid] = _pr.get("name") or ""
+                        except Exception:
+                            _prod_cache[pid] = ""
+                    if not _l.get("product_id_display"):
+                        _l["product_id_display"] = _prod_cache.get(pid, "")
+                    if not _l.get("product_name"):
+                        _l["product_name"] = _l.get("product_id_display") or _l.get("name") or ""
     company = _enrich_company(_default_company())
     
     # Resolve partner_id to a full record so QWeb templates can access $doc.partner_id.street etc.

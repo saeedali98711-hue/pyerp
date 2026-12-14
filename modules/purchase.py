@@ -336,6 +336,7 @@ class PurchaseOrder(BaseModel):
             if _exp:
                 AccMoveLine.create({"move_id": bill_id, "account_id": _exp,
                     "partner_id": order["partner_id"], "name": ln["name"] or "بضاعة",
+                    "product_id": ln.get("product_id"),
                     "debit": round(sub, 2)})
             for _tid, _trec, _tamt in _lta(order["partner_id"], _tids, sub):
                 _tacc = _trec.get("account_id") or _tax

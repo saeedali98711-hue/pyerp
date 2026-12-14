@@ -878,6 +878,7 @@ def _post_valuation(product_id, delta, price, reference):
         if delta > 0:
             _fifo_receive(product_id, None, None, delta, price)
             new_avg = price
+            value = delta * price
         else:
             _, value = _fifo_issue(product_id, delta)
             new_avg = (value / abs(delta)) if delta else avg

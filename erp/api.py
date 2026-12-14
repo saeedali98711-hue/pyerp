@@ -934,6 +934,8 @@ def _report_render(report_name: str, ids: list, session):
     if not ModelClass:
         raise ApiError(f"Model not found: {model_name}", 404)
     
+    from .printing import _resolve_lines
+    
     # Read records with display fields (default load=True)
     records = ModelClass.read(ids)
     # Resolve line IDs so QWeb templates ($doc.order_line etc.) render complete rows
@@ -952,6 +954,28 @@ def _report_render(report_name: str, ids: list, session):
                 r["user_id"] = User.read([r["user_id"]])[0]
             except Exception:
                 pass
+        # Resolve product_id_display on every line so QWeb templates show
+        # the product/name instead of a blank cell on printed docs.
+        Product = registry.get("product.product")
+        _pcache = {}
+        for _fld in ("line_ids", "lines", "move_ids"):
+            _lns = r.get(_fld)
+            if isinstance(_lns, list):
+                for _l in _lns:
+                    if isinstance(_l, dict) and _l.get("product_id"):
+                        pid = _l["product_id"]
+                        if isinstance(pid, (list, tuple)):
+                            pid = pid[0] if pid else None
+                        if pid and pid not in _pcache:
+                            try:
+                                _pr = Product.read([pid], load=False)[0]
+                                _pcache[pid] = _pr.get("name") or ""
+                            except Exception:
+                                _pcache[pid] = ""
+                        if not _l.get("product_id_display"):
+                            _l["product_id_display"] = _pcache.get(pid, "")
+                        if not _l.get("product_name"):
+                            _l["product_name"] = _l.get("product_id_display") or _l.get("name") or ""
     if not records:
         raise ApiError("No records found", 404)
     
@@ -976,7 +1000,6 @@ def _report_render(report_name: str, ids: list, session):
     
     # Import and use qweb engine
     from . import qweb
-    from .printing import _resolve_lines
     engine = qweb.QWebEngine({
         "ir.qweb": QWebModel,
         "ir.actions.report": ReportModel,

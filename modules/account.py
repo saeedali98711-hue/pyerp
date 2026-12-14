@@ -113,6 +113,7 @@ class AccountMoveLine(BaseModel):
     move_id = f.Many2one("account.move", string="الحركة")
     account_id = f.Many2one("account.account", string="الحساب", required=True)
     partner_id = f.Many2one("res.partner", string="الشريك")
+    product_id = f.Many2one("product.product", string="المنتج/الصنف")
     analytic_id = f.Many2one("account.analytic.account", string="المركز التحليلي")
     name = f.Char(string="البيان")
     debit = f.Float(string="مدين", default=0.0)
