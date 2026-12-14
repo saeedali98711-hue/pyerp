@@ -36,7 +36,10 @@ class SaleOrderLine(BaseModel):
                 order["pricelist_id"], vals["product_id"], vals.get("product_uom_qty", 1.0))
             if price is not None:
                 vals["price_unit"] = price
-        return super().create(vals)
+        lid = super().create(vals)
+        if vals.get("order_id"):
+            registry.get("sale.order")._recompute(vals["order_id"])
+        return lid
 
 
 class SaleOrder(BaseModel):
@@ -84,7 +87,9 @@ class SaleOrder(BaseModel):
         if not vals.get("currency_id"):
             cur = registry.get("res.currency").search([("name", "=", "دولار أمريكي")], limit=1)
             vals["currency_id"] = cur[0] if cur else None
-        return super().create(vals)
+        oid = super().create(vals)
+        cls._recompute(oid)
+        return oid
 
     @classmethod
     def _recompute(cls, oid):
@@ -116,6 +121,7 @@ class SaleOrder(BaseModel):
     def action_confirm(cls, oid):
         cls.write(oid, {"state": "sale", "invoice_status": "to_invoice"})
         cls.action_create_delivery(oid)
+        cls._recompute(oid)
         return True
 
     @classmethod
