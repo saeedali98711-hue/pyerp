@@ -54,6 +54,7 @@ class PurchaseOrderLine(BaseModel):
     product_qty = f.Float(string="الكمية", default=1.0)
     qty_received = f.Float(string="المستلم", default=0.0)
     qty_billed = f.Float(string="المفوتر", default=0.0)
+    lot_id = f.Many2one("stock.lot", string="الدفعة (Lot)", string2="رقم الدفعة المستلمة")
     price_unit = f.Float(string="سعر الوحدة", default=0.0)
     discount = f.Float(string="الخصم (%)", default=0.0)
     tax_id = f.Many2one("account.tax", string="الضريبة")
@@ -218,9 +219,10 @@ class PurchaseOrder(BaseModel):
         sup = registry.get("stock.location").search([("usage", "=", "supplier")], limit=1)
         from modules.stock import _main_location_id
         dest_loc = order.get("location_dest_id") or _main_location_id()
+        today = datetime.date.today().isoformat()
         for lid in registry.get("purchase.order.line").search([("order_id", "=", oid)]):
             ln = registry.get("purchase.order.line").read(lid, load=False)[0]
-            Move.create({
+            mv = {
                 "picking_id": pk,
                 "product_id": ln["product_id"],
                 "product_uom_qty": ln["product_qty"],
@@ -228,7 +230,28 @@ class PurchaseOrder(BaseModel):
                 "location_id": sup[0] if sup else None,
                 "location_dest_id": dest_loc,
                 "name": f"استلام {order['name']}",
-            })
+            }
+            lot_id = ln.get("lot_id")
+            if lot_id:
+                mv["product_lot_id"] = lot_id
+            else:
+                prod = registry.get("product.product").read(ln["product_id"], load=False)[0]
+                if prod.get("tracking") == "lot":
+                    L = registry.get("stock.lot")
+                    lname = "{}-{}-{}".format(order["name"], ln["product_id"], today.replace("-", ""))
+                    found = L.search([("name", "=", lname)], limit=1)
+                    if found:
+                        lot_id = found[0]
+                    else:
+                        lot_id = L.create({
+                            "name": lname,
+                            "product_id": ln["product_id"],
+                            "production_date": today,
+                            "expiration_date": today,
+                        })
+                    mv["product_lot_id"] = lot_id
+                    registry.get("purchase.order.line").write(lid, {"lot_id": lot_id})
+            Move.create(mv)
         cls.write(oid, {"receipt_id": pk})
         return pk
 

@@ -3038,7 +3038,7 @@ function lineColumns(o2mName) {
   if (o2mName === "pos.order.line")
     return [["product_id","المنتج"],["qty","الكمية"],["price_unit","السعر"],["discount","خصم %"],["tax_id","الضريبة"]];
   if (o2mName === "purchase.order.line")
-    return [["product_id","المنتج"],["product_qty","الكمية"],["price_unit","السعر"],["tax_id","الضريبة"],["discount","خصم %"]];
+    return [["product_id","المنتج"],["lot_id","الدفعة"],["product_qty","الكمية"],["price_unit","السعر"],["tax_id","الضريبة"],["discount","خصم %"]];
   if (o2mName === "stock.move")
     return [["product_id","المنتج"],["product_lot_id","الدفعة"],["uom_id","الوحدة"],["production_date","تاريخ الإنتاج"],["expiration_date","تاريخ الصلاحية"],["product_uom_qty","الكمية"]];
   if (o2mName === "stock.inventory.line")
