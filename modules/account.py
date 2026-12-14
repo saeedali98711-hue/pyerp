@@ -8,6 +8,14 @@ from erp import fields as f
 _HOME_CACHE = {"data": None, "exp": 0}
 _ANALYTICS_CACHE = {}
 
+
+def _read_one(model_name, oid, load=False):
+    """قراءة سجل واحد بأمان؛ تُرجع قاموساً فارغاً إذا لم يُوجد السجل أو كان الـ id غير صالح."""
+    if not oid:
+        return {}
+    recs = registry.get(model_name).read([oid], load=load)
+    return recs[0] if recs else {}
+
 manifest = {
     "name": "الحسابات",
     "depends": ["base", "product"],
@@ -1028,13 +1036,13 @@ class AccountReport(BaseModel):
                 return round(total, 2)
             return acc_bal(None, "1000")
         sales = sum(
-            (registry.get("sale.order").read(o, load=False)[0]["amount_total"] or 0)
+            (_read_one("sale.order", o, load=False).get("amount_total") or 0)
             for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]))
         purchases = sum(
-            (registry.get("purchase.order").read(o, load=False)[0]["amount_total"] or 0)
+            (_read_one("purchase.order", o, load=False).get("amount_total") or 0)
             for o in registry.get("purchase.order").search([("state", "in", ["purchase", "done"])]))
         stock_value = sum(
-            (registry.get("product.product").read(p, load=False)[0]["stock_value"] or 0)
+            (_read_one("product.product", p, load=False).get("stock_value") or 0)
             for p in registry.get("product.product").search([]))
         def _qty_at(pid, lid):
             if not lid:
@@ -1042,13 +1050,13 @@ class AccountReport(BaseModel):
             total = 0.0
             for qid in registry.get("stock.quant").search(
                     [("product_id", "=", pid), ("location_id", "=", lid)]):
-                total += registry.get("stock.quant").read(qid, load=False)[0]["quantity"] or 0
+                total += (_read_one("stock.quant", qid, load=False).get("quantity") or 0)
             return total
         low = 0
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
-            r = registry.get("stock.reordering.rule").read(rid, load=False)[0]
-            prod = registry.get("product.product").read(r["product_id"], load=False)[0]
-            on_hand_q = _qty_at(r["product_id"], r.get("location_id"))
+            r = _read_one("stock.reordering.rule", rid, load=False)
+            prod = _read_one("product.product", r.get("product_id"), load=False)
+            on_hand_q = _qty_at(r.get("product_id"), r.get("location_id"))
             if on_hand_q is None:
                 on_hand_q = prod["qty_available"] or 0
             if on_hand_q < (r["product_min_qty"] or 0):
@@ -1060,28 +1068,28 @@ class AccountReport(BaseModel):
             m = (today.replace(day=1) - datetime.timedelta(days=31 * i)).strftime("%Y-%m")
             by_month[m] = 0.0
         for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]):
-            so = registry.get("sale.order").read(o, load=False)[0]
-            d = (so["date_order"] or "")[:7]
+            so = _read_one("sale.order", o, load=False)
+            d = (so.get("date_order") or "")[:7]
             if d in by_month:
-                by_month[d] += so["amount_total"] or 0
+                by_month[d] += so.get("amount_total") or 0
         # top products by sold quantity
         import collections
         top = collections.defaultdict(lambda: [0.0, 0.0])
         for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]):
             for lid in registry.get("sale.order.line").search([("order_id", "=", o)]):
-                ln = registry.get("sale.order.line").read(lid, load=False)[0]
-                name = registry.get("product.product").read(ln["product_id"], load=False)[0]["name"]
-                top[name][0] += ln["product_uom_qty"] or 0
-                top[name][1] += (ln["price_subtotal"] or 0)
+                ln = _read_one("sale.order.line", lid, load=False)
+                name = _read_one("product.product", ln.get("product_id"), load=False).get("name", "")
+                top[name][0] += ln.get("product_uom_qty") or 0
+                top[name][1] += (ln.get("price_subtotal") or 0)
         top_list = sorted(
             [{"product": n, "qty": round(v[0], 2), "amount": round(v[1], 2)} for n, v in top.items()],
             key=lambda x: x["amount"], reverse=True)[:5]
         # low stock list
         low_list = []
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
-            r = registry.get("stock.reordering.rule").read(rid, load=False)[0]
-            prod = registry.get("product.product").read(r["product_id"], load=False)[0]
-            on_hand_q = _qty_at(r["product_id"], r.get("location_id"))
+            r = _read_one("stock.reordering.rule", rid, load=False)
+            prod = _read_one("product.product", r.get("product_id"), load=False)
+            on_hand_q = _qty_at(r.get("product_id"), r.get("location_id"))
             if on_hand_q is None:
                 on_hand_q = prod["qty_available"] or 0
             if on_hand_q < (r["product_min_qty"] or 0):
@@ -1091,7 +1099,7 @@ class AccountReport(BaseModel):
                         r["location_id"], load=False)
                     if loc:
                         loc_name = loc[0].get("complete_name") or loc[0].get("name") or ""
-                low_list.append({"product": prod["name"], "location": loc_name,
+                low_list.append({"product": prod.get("name", ""), "location": loc_name,
                                  "qty": on_hand_q, "min": r["product_min_qty"]})
         # month-over-month deltas
         mk = list(by_month.keys())
@@ -1116,15 +1124,15 @@ class AccountReport(BaseModel):
                 cf[d][1] += ln["credit"] or 0
         recent = []
         for aid in registry.get("audit.log").search([], order="id desc", limit=8):
-            a = registry.get("audit.log").read(aid, load=False)[0]
+            a = _read_one("audit.log", aid, load=False)
             recent.append({"action": a.get("action"), "model": a.get("model"),
                            "name": a.get("res_id"), "date": a.get("date")})
         cust = collections.defaultdict(float)
         for oid in registry.get("sale.order").search([("state", "in", ["sale", "done"])]):
-            o = registry.get("sale.order").read(oid, load=False)[0]
-            if o["partner_id"]:
-                nm = registry.get("res.partner").read(o["partner_id"], load=False)[0]["name"]
-                cust[nm] += o["amount_total"] or 0
+            o = _read_one("sale.order", oid, load=False)
+            if o.get("partner_id"):
+                nm = _read_one("res.partner", o.get("partner_id"), load=False).get("name", "")
+                cust[nm] += o.get("amount_total") or 0
         top_cust = sorted([{"name": n, "amount": round(v, 2)} for n, v in cust.items()],
                           key=lambda x: x["amount"], reverse=True)[:5]
         return {
@@ -1183,9 +1191,9 @@ class AccountReport(BaseModel):
         so = registry.get("sale.order")
         cur_total = prev_total = 0.0
         for oid in so.search([("state", "in", ["sale", "done"])]):
-            o = so.read(oid, load=False)[0]
-            d = (o["date_order"] or "")[:10]
-            amt = o["amount_total"] or 0
+            o = _read_one("sale.order", oid, load=False)
+            d = (o.get("date_order") or "")[:10]
+            amt = o.get("amount_total") or 0
             if d in cur:
                 cur[d] += amt
                 cur_total += amt
@@ -1199,15 +1207,15 @@ class AccountReport(BaseModel):
         top = collections.defaultdict(lambda: [0.0, 0.0])
         sol = registry.get("sale.order.line")
         for oid in so.search([("state", "in", ["sale", "done"])]):
-            o = so.read(oid, load=False)[0]
-            d = (o["date_order"] or "")[:10]
+            o = _read_one("sale.order", oid, load=False)
+            d = (o.get("date_order") or "")[:10]
             if d not in cur:
                 continue
             for lid in sol.search([("order_id", "=", oid)]):
-                ln = sol.read(lid, load=False)[0]
-                name = registry.get("product.product").read(ln["product_id"], load=False)[0]["name"]
-                top[name][0] += ln["product_uom_qty"] or 0
-                top[name][1] += ln["price_subtotal"] or 0
+                ln = _read_one("sale.order.line", lid, load=False)
+                name = _read_one("product.product", ln.get("product_id"), load=False).get("name", "")
+                top[name][0] += ln.get("product_uom_qty") or 0
+                top[name][1] += ln.get("price_subtotal") or 0
         top_list = sorted(
             [{"product": n, "qty": round(v[0], 2), "amount": round(v[1], 2)} for n, v in top.items()],
             key=lambda x: x["amount"], reverse=True)[:6]
