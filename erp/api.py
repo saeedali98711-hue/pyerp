@@ -301,6 +301,12 @@ def _restrict_ids(model, ids, session):
             and "company_id" in cls._fields and model not in _COMPANY_EXEMPT:
         allowed = set(cls.search(_scope_domain(model, [], session)))
         out = [i for i in out if i in allowed]
+    if not _is_admin(session) and cls is not None \
+            and "branch_id" in cls._fields and model not in _BRANCH_EXEMPT:
+        br = _session_branch(session)
+        if br:
+            allowed_branch = set(cls.search([("branch_id", "=", br)]))
+            out = [i for i in out if i in allowed_branch]
     allowed = _allowed_ids(model, [], session)
     if allowed is not None:
         out = [i for i in out if i in allowed]
