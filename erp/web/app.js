@@ -1486,6 +1486,154 @@ async function openPosScreen() {
   };
 
   loadReturns();
+
+  // ---------- Return to Company (مرتجع إلى الشركة) ----------
+  const retCompBox = el("div", { class: "pos-card", style: "margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:8px;background:#fff3f3" });
+  cartBox.appendChild(retCompBox);
+  retCompBox.appendChild(el("h3", { style: "margin:0 0 8px;color:#b00020" }, "🏢 مرتجع بضاعة إلى الشركة"));
+  const rcDesc = el("div", { class: "card-desc", style: "margin-bottom:8px;font-size:13px" }, "اختر إذن الاستلام الواصل من الشركة، امسح المنتجات المراد إرجاعها وحدد سبب الارتجاع.");
+  retCompBox.appendChild(rcDesc);
+  const rcPickInput = el("input", { type: "text", class: "pos-scan", placeholder: "رقم إذن الاستلام من الشركة (مثل IN/00032)…", autocomplete: "off", style: "width:100%;padding:11px 13px;font-size:15px;margin-bottom:8px" });
+  retCompBox.appendChild(rcPickInput);
+  const rcReasonInput = el("input", { type: "text", class: "pos-scan", placeholder: "سبب الارتجاع (مثل: تالف، منتهي الصلاحية، غير مطابق للمواصفات)…", autocomplete: "off", style: "width:100%;padding:11px 13px;font-size:15px;margin-bottom:8px" });
+  retCompBox.appendChild(rcReasonInput);
+  const rcScanI = el("input", { type: "text", class: "pos-scan", placeholder: "📷 امسح باركود المنتج/الدفعة المراد إرجاعه أو اكتب الكود ثم Enter…", autocomplete: "off", style: "width:100%;padding:11px 13px;font-size:15px;margin-bottom:8px" });
+  retCompBox.appendChild(rcScanI);
+  const rcMsg = el("div", { style: "min-height:20px;font-weight:700;margin-bottom:8px" });
+  retCompBox.appendChild(rcMsg);
+  const rcBtn = el("button", { class: "btn danger", style: "width:100%;padding:12px;font-size:15px;margin-bottom:8px" }, "تأكيد الإرجاع إلى الشركة");
+  retCompBox.appendChild(rcBtn);
+  const rcList = el("div");
+  retCompBox.appendChild(rcList);
+
+  let rcTally = new Map(); // key pid|lot -> {pid, lot, qty, name, barcode, lotName}
+  async function loadCompanyReceipts() {
+    rcList.innerHTML = "";
+    try {
+      const myB = window.__branch || (+localStorage.getItem("pyerp_branch") || null);
+      const dom = [["picking_type", "=", "internal"], ["state", "=", "done"]];
+      if (myB) dom.push(["branch_id", "=", myB]);
+      const ids = await rpc("stock.picking", "search", [dom], { order: "id desc", limit: 50 });
+      if (!ids.length) {
+        rcList.appendChild(el("div", { class: "empty" }, "لا توجد أذونات استلام من الشركة يمكن إرجاعها"));
+        return;
+      }
+      const recs = await rpc("stock.picking", "read", [ids], { fields: ["id", "name", "origin", "scheduled_date", "branch_id"] });
+      recs.forEach(r => {
+        const card = el("div", { style: "border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:6px;font-size:13px" }, [
+          el("div", { style: "font-weight:700" }, r.name || ("إذن #" + r.id)),
+          el("div", { style: "font-size:12px;color:var(--muted)" }, [(r.origin ? ("المصدر: " + r.origin + " · ") : ""), (r.scheduled_date || "")]),
+          el("button", { class: "btn sm", style: "margin-top:6px", onclick: () => { rcPickInput.value = r.name || ("#" + r.id); rcMsg.textContent = "تم اختيار الإذن: " + (r.name || ("#" + r.id)); rcMsg.style.color = "var(--ok)"; } }, "اختيار هذا الإذن"),
+        ]);
+        rcList.appendChild(card);
+      });
+    } catch (e) { rcMsg.textContent = "خطأ في تحميل أذونات الشركة: " + e.message; rcMsg.style.color = "var(--danger)"; }
+  }
+  loadCompanyReceipts();
+
+  function rcSetQty(pid, lot, qty, info) {
+    if (!qty || qty <= 0) { rcTally.delete(pid + "|" + (lot || 0)); rcRender(); return; }
+    const k = pid + "|" + (lot || 0);
+    let t = rcTally.get(k);
+    if (!t) { t = { pid, lot: lot || 0, qty: 0, name: info && info.name, barcode: info && info.barcode, lotName: info && info.lotName }; rcTally.set(k, t); }
+    t.qty = qty;
+    rcRender();
+  }
+  function rcRender() {
+    // simple inline list under scan input
+    let box = document.getElementById("rc-tally-box");
+    if (!box) {
+      box = el("div", { id: "rc-tally-box", style: "margin-top:8px" });
+      rcScanI.parentNode.insertBefore(box, rcScanI.nextSibling);
+    }
+    box.innerHTML = "";
+    if (!rcTally.size) { box.appendChild(el("div", { class: "empty" }, "لم تُحدد أي منتجات للإرجاع بعد")); return; }
+    const tbl = el("table", { class: "data", style: "width:100%;font-size:13px" });
+    tbl.appendChild(el("thead", {}, el("tr", {}, [
+      el("th", {}, "المنتج"), el("th", {}, "الدفعة"), el("th", {}, "الكمية"), el("th", {}, "الإجراء")
+    ])));
+    const tbody = el("tbody");
+    rcTally.forEach(t => {
+      tbody.appendChild(el("tr", {}, [
+        el("td", {}, t.name || "#" + t.pid),
+        el("td", {}, t.lotName || "—"),
+        el("td", {}, String(t.qty)),
+        el("td", {}, el("button", { class: "btn sm danger", onclick: () => { rcSetQty(t.pid, t.lot, 0, t); } }, "إزالة")),
+      ]));
+    });
+    tbl.appendChild(tbody);
+    box.appendChild(tbl);
+  }
+  async function rcHandleCode(raw) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    // try product barcode
+    let p = null;
+    try { p = await findProductByBarcode(code, []); } catch (e) {}
+    if (p) {
+      rcSetQty(p.id, 0, (rcTally.get(p.id + "|0") ? rcTally.get(p.id + "|0").qty : 0) + 1, { name: p.name, barcode: p.barcode, lotName: "" });
+      rcMsg.textContent = "✔ " + p.name;
+      rcMsg.style.color = "var(--ok)";
+      try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+      rcScanI.value = "";
+      rcScanI.focus();
+      return;
+    }
+    // try lot barcode
+    try {
+      const lids = await rpc("stock.lot", "search", [[["barcode", "=", code]]]);
+      if (lids.length) {
+        const lrecs = await rpc("stock.lot", "read", [lids], { fields: ["id", "name", "barcode", "product_id"] });
+        const lotRec = lrecs && lrecs[0];
+        if (lotRec) {
+          const pid = lotRec.product_id && lotRec.product_id[0] || lotRec.product_id;
+          let prod = null;
+          if (pid) {
+            const pr = await rpc("product.product", "read", [[pid]], { fields: ["id", "name", "barcode"] });
+            prod = pr && pr[0];
+          }
+          if (prod) {
+            rcSetQty(prod.id, lotRec.id, (rcTally.get(prod.id + "|" + lotRec.id) ? rcTally.get(prod.id + "|" + lotRec.id).qty : 0) + 1, { name: prod.name, barcode: prod.barcode, lotName: lotRec.name });
+            rcMsg.textContent = "✔ " + prod.name + " — دفعة: " + (lotRec.name || "");
+            rcMsg.style.color = "var(--ok)";
+            try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+            rcScanI.value = "";
+            rcScanI.focus();
+            return;
+          }
+        }
+      }
+    } catch (e) {}
+    rcMsg.textContent = "⚠ منتج/دفعة غير معروف — الكود: " + code;
+    rcMsg.style.color = "var(--danger)";
+    rcScanI.focus();
+  }
+  rcScanI.onkeypress = async (e) => { if (e.key === "Enter") { e.preventDefault(); await rcHandleCode(rcScanI.value); } };
+  rcBtn.onclick = async () => {
+    const pickName = rcPickInput.value.trim();
+    const reason = rcReasonInput.value.trim();
+    if (!pickName) { rcMsg.textContent = "أدخل رقم إذن الاستلام من الشركة"; rcMsg.style.color = "var(--danger)"; return; }
+    if (!reason) { rcMsg.textContent = "أدخل سبب الارتجاع"; rcMsg.style.color = "var(--danger)"; return; }
+    if (!rcTally.size) { rcMsg.textContent = "حدد منتجاً واحداً على الأقل للإرجاع"; rcMsg.style.color = "var(--danger)"; return; }
+    rcBtn.disabled = true; rcMsg.textContent = "";
+    try {
+      const ids = await rpc("stock.picking", "search", [[["name", "=", pickName], ["picking_type", "=", "internal"], ["state", "=", "done"]]], { limit: 1 });
+      if (!ids.length) throw new Error("لم يجد إذن استلام مكتمل بهذا الرقم من الشركة");
+      const oid = ids[0];
+      const counts = [];
+      rcTally.forEach(t => counts.push({ product_id: t.pid, lot_id: t.lot, qty: t.qty }));
+      const res = await rpc("stock.picking", "action_return_to_main", [oid, counts, reason]);
+      rcMsg.textContent = "تم الإرجاع إلى الشركة — إذن #" + res.picking + " (سبب: " + reason + ") ✔";
+      rcMsg.style.color = "var(--ok)";
+      rcPickInput.value = ""; rcReasonInput.value = ""; rcTally.clear(); rcRender();
+      loadCompanyReceipts();
+    } catch (e) {
+      rcMsg.textContent = e.message || String(e);
+      rcMsg.style.color = "var(--danger)";
+    } finally {
+      rcBtn.disabled = false;
+    }
+  };
 }
 
 async function loadToday() {
@@ -2025,7 +2173,7 @@ async function openList(menu) {
       prev.onclick = () => { if (page > 1) { page--; load(); } };
       next.onclick = () => { if (page < pages) { page++; load(); } };
       pager.appendChild(prev);
-      pager.appendChild(el("span", {}, `صفحة ${page} / ${pages} — ${total} سجل`));
+      pager.appendChild(el("span", {}, `صفحة ${page} / ${pages} - ${total} سجل`));
       pager.appendChild(next);
     } else {
       ids = await rpc(menu.model, "search", [dom], { limit: 200 });

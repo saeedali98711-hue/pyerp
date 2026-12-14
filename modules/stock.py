@@ -288,6 +288,8 @@ class StockPicking(BaseModel):
          ("ready", "جاهز"), ("done", "مكتمل"), ("cancel", "ملغى")],
         string="الحالة", default="draft")
     move_ids = f.One2many("stock.move", "picking_id", string="العمليات")
+    return_reason = f.Text(string="سبب الارتجاع إلى الشركة")
+    return_of_picking = f.Many2one("stock.picking", string="المرجع (إذن الاستلام الأصلي)")
     _order = "id desc"
 
     @classmethod
@@ -661,6 +663,142 @@ class StockPicking(BaseModel):
                                   mv.get("location_id"))
         cls.write(oid, {"state": "cancel"})
         return True
+
+    @classmethod
+    def action_return_to_main(cls, oid, counts=None, reason=None):
+        """Branch returns goods to the main company warehouse.
+
+        Creates a reverse INTERNAL picking (branch location -> main
+        warehouse), moves the scanned quantities back, and records
+        return_reason + return_of_picking so the company can see why
+        each branch returned stock.
+        """
+        try:
+            oid = int(oid)
+        except (TypeError, ValueError):
+            raise ValueError("إذن النقل غير صالح.")
+        found = cls.read(oid, load=False)
+        if not found:
+            raise ValueError("إذن النقل غير موجود.")
+        picking = found[0]
+        if picking.get("state") != "done":
+            raise ValueError("لا يمكن إرجاع إذن لم يتم تنفيذه بعد.")
+        if picking.get("picking_type") != "internal":
+            raise ValueError("الإرجاع متاح فقط لأذونات النقل الداخلي بين الشركة والفروع.")
+        branch_id = picking.get("branch_id") or cls._dest_branch_id(picking)
+        if not branch_id:
+            raise ValueError("هذا الإذن ليس مرتبطاً بفرع — لا يمكن إرجاعه للشركة.")
+        from modules.stock import _main_location_id, _branch_location_id
+        src = _branch_location_id(branch_id)
+        dst = _main_location_id()
+        if not src or not dst or src == dst:
+            raise ValueError("لم يتحدد موقع الفرع أو مخزن الشركة بشكل صحيح.")
+        Prod = registry.get("product.product")
+        Lot = registry.get("stock.lot")
+        entries = {}
+
+        def _add_entry(pid, lot, qty):
+            try:
+                qty = float(qty or 0)
+            except (TypeError, ValueError):
+                raise ValueError("كمية غير صالحة في بنود الإرجاع.")
+            if qty <= 0:
+                return
+            key = (pid, lot)
+            entries[key] = entries.get(key, 0.0) + qty
+
+        if isinstance(counts, dict):
+            raw_items = []
+            for k, v in counts.items():
+                if isinstance(v, dict):
+                    raw_items.append((k, v.get("lot_id") or v.get("product_lot_id"),
+                                      v.get("qty", v.get("quantity", v.get("counted_qty")))))
+                else:
+                    raw_items.append((k, None, v))
+        elif isinstance(counts, (list, tuple)):
+            raw_items = []
+            for it in counts:
+                if not isinstance(it, dict):
+                    raise ValueError("بنود الإرجاع يجب أن تكون قائمة بمنتج وكمية.")
+                raw_items.append((it.get("product_id") or it.get("pid"),
+                                  it.get("lot_id") or it.get("product_lot_id"),
+                                  it.get("qty", it.get("quantity", it.get("counted_qty")))))
+        else:
+            raise ValueError("بنود الإرجاع مطلوبة — حدد المنتجات والكميات المعادة أولاً.")
+        for pid_raw, lot_raw, qty in raw_items:
+            try:
+                pid = int(pid_raw)
+            except (TypeError, ValueError):
+                raise ValueError("بند إرجاع بلا منتج صالح.")
+            lot = None
+            if lot_raw:
+                try:
+                    lot = int(lot_raw)
+                except (TypeError, ValueError):
+                    raise ValueError("دفعة غير صالحة في بنود الإرجاع.")
+            precs = Prod.read(pid, load=False)
+            if not precs:
+                raise ValueError("منتج الإرجاع غير موجود: #%s" % pid)
+            if lot:
+                lrecs = Lot.read(lot, load=False)
+                if not lrecs:
+                    raise ValueError("دفعة الإرجاع غير موجودة: #%s" % lot)
+                if lrecs[0].get("product_id") != pid:
+                    raise ValueError("الدفعة الممسوحة لا تخص هذا المنتج.")
+            _add_entry(pid, lot, qty)
+        if not entries:
+            raise ValueError("لم تُحدد أي منتجات للإرجاع.")
+        Move = registry.get("stock.move")
+        # read original moves to know expected qty per product/lot for validation
+        orig_moves = []
+        for mid in Move.search([("picking_id", "=", oid)], order="id"):
+            mr = Move.read(mid, load=False)
+            if mr:
+                orig_moves.append(mr[0])
+        # Build reverse picking
+        ret_pick = cls.create({
+            "name": cls._next_name("RET/"),
+            "picking_type": "internal",
+            "origin": picking.get("name") or "",
+            "branch_id": branch_id,
+            "location_id": src,
+            "location_dest_id": dst,
+            "state": "draft",
+            "return_reason": reason or "",
+            "return_of_picking": oid,
+        })
+        applied = []
+        for (pid, lot), qty in entries.items():
+            # validate against original received qty
+            expected = 0.0
+            for m in orig_moves:
+                if m["product_id"] == pid and (m.get("product_lot_id") or None) == (lot or None):
+                    expected += m["product_uom_qty"] or 0.0
+            price = 0.0
+            pr = Prod.read(pid, load=False)
+            if pr:
+                price = pr[0].get("standard_price") or 0.0
+            mv = Move.create({
+                "picking_id": ret_pick,
+                "product_id": pid,
+                "product_lot_id": lot,
+                "product_uom_qty": qty,
+                "price_unit": price,
+                "state": "done",
+                "location_id": src,
+                "location_dest_id": dst,
+                "name": "إرجاع إلى الشركة - " + (picking.get("name") or "") + ((" · السبب: " + reason) if reason else ""),
+            })
+            # adjust quants: branch (-), main (+)
+            _adjust_quant(pid, lot, src, -qty, price, ret_pick)
+            _adjust_quant(pid, lot, dst, qty, price, ret_pick)
+            applied.append({"product_id": pid, "product": (pr[0].get("name") if pr else "#%s" % pid),
+                            "lot_id": lot, "qty": qty, "expected": expected})
+        cls.write(ret_pick, {"state": "done"})
+        return {"picking_id": ret_pick, "picking": ret_pick,
+                "branch_id": branch_id, "state": "done",
+                "reason": reason or "", "return_of": oid,
+                "applied": applied}
 
 
 class StockInventoryLine(BaseModel):
