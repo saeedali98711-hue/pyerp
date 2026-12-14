@@ -246,6 +246,8 @@ class PosOrder(BaseModel):
         total = order["amount_total"] or 0
         if total == 0:
             return None
+        is_refund = total < 0
+        amt = abs(total)
         journal = registry.get("account.journal").search([("type", "=", "sale")], limit=1)
         ar = registry.get("account.account").search([("code", "=", "1000")], limit=1)
         sales = registry.get("account.account").search([("code", "=", "4000")], limit=1)
@@ -255,14 +257,18 @@ class PosOrder(BaseModel):
             "partner_id": order["partner_id"],
             "branch_id": order.get("branch_id"),
             "date": datetime.datetime.now().isoformat(timespec="seconds")[:10],
-            "ref": order["name"], "state": "posted", "move_type": "out_invoice",
+            "ref": order["name"], "state": "posted", "move_type": "out_refund" if is_refund else "out_invoice",
         })
         if ar:
             registry.get("account.move.line").create({"move_id": mv, "account_id": ar[0],
-                "partner_id": order["partner_id"], "name": "نقدية", "debit": round(total, 2)})
+                "partner_id": order["partner_id"], "name": "نقدية",
+                "debit": (0 if is_refund else round(amt, 2)),
+                "credit": (round(amt, 2) if is_refund else 0)})
         if sales:
             registry.get("account.move.line").create({"move_id": mv, "account_id": sales[0],
-                "partner_id": order["partner_id"], "name": "مبيعات", "credit": round(total, 2)})
+                "partner_id": order["partner_id"], "name": "مبيعات",
+                "credit": (0 if is_refund else round(amt, 2)),
+                "debit": (round(amt, 2) if is_refund else 0)})
         if order["partner_id"]:
             registry.get("res.partner").update_stats(order["partner_id"])
         return mv

@@ -1424,9 +1424,71 @@ async function openPosScreen() {
     cartBox.appendChild(payBtn);
     cartBox.appendChild(el("button", { class: "btn pos-receipt", style: "width:100%;margin-top:8px" + (lastOrder ? "" : ";display:none"), onclick: () => { if (lastOrder) printDoc("pos.order", lastOrder); } }, "🖨 طباعة إيصال آخر بيع"));
     cartBox.appendChild(el("button", { class: "btn", style: "width:100%;margin-top:8px", onclick: () => { cart.clear(); renderCart(); focusScan(); } }, "مسح الفاتورة"));
+
+  // ---------- Sales Return (مرتجع بيع) ----------
+  const retBox = el("div", { class: "pos-card", style: "margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--muted)" });
+  cartBox.appendChild(retBox);
+  retBox.appendChild(el("h3", { style: "margin:0 0 8px;color:var(--danger)" }, "↩️ مرتجع بيع للعميل"));
+  const retInput = el("input", { type: "text", class: "pos-scan", placeholder: "اكتب رقم أمر البيع الأصلي أو امسح باركود الإيصال…", autocomplete: "off", style: "width:100%;padding:11px 13px;font-size:15px;margin-bottom:8px" });
+  retBox.appendChild(retInput);
+  const retBtn = el("button", { class: "btn danger", style: "width:100%;padding:12px;font-size:15px;margin-bottom:8px" }, "إنشاء أمر مرتجع");
+  retBox.appendChild(retBtn);
+  const retMsg = el("div", { style: "min-height:20px;font-weight:700;margin-bottom:8px" });
+  retBox.appendChild(retMsg);
+  const retList = el("div");
+  retBox.appendChild(retList);
+
+  async function loadReturns() {
+    retList.innerHTML = "";
+    if (!sessionId) return;
+    try {
+      const ids = await rpc("pos.order", "search", [[["session_id", "=", sessionId], ["refund_id", "!=", null]]], { order: "id desc", limit: 20 });
+      if (!ids.length) { retList.appendChild(el("div", { class: "empty" }, "لا توجد مرتجعات بعد")); return; }
+      const recs = await rpc("pos.order", "read", [ids], { fields: ["id", "name", "refund_id", "amount_total", "date_order"] });
+      recs.forEach(r => {
+        const card = el("div", { style: "border-bottom:1px solid var(--border);padding:6px 0;display:flex;justify-content:space-between;align-items:center;font-size:13px" }, [
+          el("span", {}, (r.name || ("#" + r.id)) + "  (مرتجع من #" + r.refund_id + ")"),
+          el("strong", {}, money(r.amount_total)),
+        ]);
+        retList.appendChild(card);
+      });
+    } catch (e) { retMsg.textContent = "خطأ في تحميل المرتجعات: " + e.message; retMsg.style.color = "var(--danger)"; }
   }
 
-  async function loadToday() {
+  retBtn.onclick = async () => {
+    const code = retInput.value.trim();
+    if (!code) { retMsg.textContent = "أدخل رقم الأمر أو امسح الإيصال"; retMsg.style.color = "var(--danger)"; return; }
+    retBtn.disabled = true; retMsg.textContent = "";
+    try {
+      // find original order by name
+      const ids = await rpc("pos.order", "search", [[["name", "=", code], ["state", "=", "done"]]], { limit: 1 });
+      if (!ids.length) throw new Error("لم يجد أمر بيع مكتمل بهذا الرقم");
+      const oid = ids[0];
+      const ref = await rpc("pos.order", "action_refund", [oid]);
+      const refRec = await rpc("pos.order", "read", [ref]);
+      // refunds have negative total (customer gets money back) - skip cash pay
+      if ((refRec.amount_total || 0) > 0) {
+        await rpc("pos.order", "action_pay", [ref]);
+      }
+      await rpc("pos.order", "action_done", [ref]);
+      printDoc("pos.order", ref);
+      retMsg.textContent = "تم إنشاء المرتجع #" + ref + " وطباعة الإيصال ✔";
+      retMsg.style.color = "var(--ok)";
+      retInput.value = "";
+      loadReturns();
+      await loadToday();
+    } catch (e) {
+      retMsg.textContent = e.message || String(e);
+      retMsg.style.color = "var(--danger)";
+    } finally {
+      retBtn.disabled = false;
+    }
+  };
+
+  loadReturns();
+}
+
+async function loadToday() {
     todayBox.innerHTML = "";
     todayBox.appendChild(el("h3", { style: "margin:0 0 8px" }, "📅 مبيعات اليوم — الجلسة الحالية"));
     if (!sessionId) {
