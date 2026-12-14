@@ -3295,6 +3295,12 @@ async function refreshTotals() {
     }
     untaxed += sub; tax += tx;
   }
+  // mark dirty so existing-line edits are persisted + recomputed on save
+  if (editingId) linesDirty = true;
+  // push totals to the server in real time for orders
+  if (editingId && ["sale.order", "purchase.order", "pos.order"].includes(model) && hasMethod(model, "recompute")) {
+    try { await rpc(model, "recompute", [editingId]); } catch (e) {}
+  }
   let box = document.querySelector(".totals");
   if (!box) {
     box = el("div", { class: "totals" });

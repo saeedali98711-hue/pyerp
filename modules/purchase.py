@@ -73,7 +73,10 @@ class PurchaseOrderLine(BaseModel):
                 order["partner_id"], vals["product_id"], vals.get("product_qty", 1.0))
             if price:
                 vals["price_unit"] = price
-        return super().create(vals)
+        lid = super().create(vals)
+        if vals.get("order_id"):
+            registry.get("purchase.order")._recompute(vals["order_id"])
+        return lid
 
 
 class PurchaseOrder(BaseModel):
@@ -149,6 +152,7 @@ class PurchaseOrder(BaseModel):
         cls.write(oid, {"state": "purchase"})
         cls._set_lead_time(oid)
         cls.action_create_receipt(oid)
+        cls._recompute(oid)
         return True
 
     @classmethod
