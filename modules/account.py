@@ -971,25 +971,24 @@ class AccountReport(BaseModel):
         cache = {}
         running = {}
         for lid in registry.get("account.move.line").search(domain, order="id"):
-            ln = registry.get("account.move.line").read(lid, load=False)[0]
+            ln = _read_one("account.move.line", lid)
+            if not ln:
+                continue
             if not cls._move_posted(ln.get("move_id"), cache):
                 continue
-            if branch_id:
-                _mvb = registry.get("account.move").read(ln.get("move_id"), load=False) \
-                    if ln.get("move_id") else []
-                if not _mvb or _mvb[0].get("branch_id") != branch_id:
-                    continue
-            acc = registry.get("account.account").read(ln["account_id"], load=False)[0]
+            mv = _read_one("account.move", ln.get("move_id"))
+            if branch_id and mv.get("branch_id") != branch_id:
+                continue
+            acc = _read_one("account.account", ln.get("account_id"))
             partner = ""
-            if ln["partner_id"]:
-                partner = registry.get("res.partner").read(ln["partner_id"], load=False)[0]["name"]
-            mv = registry.get("account.move").read(ln["move_id"], load=False)[0] \
-                if ln.get("move_id") else {}
+            if ln.get("partner_id"):
+                partner = _read_one("res.partner", ln["partner_id"]).get("name") or ""
             aid = ln["account_id"]
             running[aid] = running.get(aid, 0.0) + (ln["debit"] or 0) - (ln["credit"] or 0)
             out.append({
                 "date": mv.get("date") or "",
-                "account": acc["name"], "partner": partner, "ref": ln["name"],
+                "account": acc.get("name") or ("#" + str(aid or "")),
+                "partner": partner, "ref": ln.get("name") or "",
                 "debit": ln["debit"], "credit": ln["credit"],
                 "balance": round(running[aid], 2),
             })

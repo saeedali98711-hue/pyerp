@@ -76,6 +76,21 @@ class P1FiscalAndZatcaTest(unittest.TestCase):
         self.assertEqual(tags.get(4), "115.00")
         self.assertEqual(tags.get(5), "15.00")
 
+    def test_general_ledger_tolerates_missing_partner(self):
+        journal = registry.get("account.journal").search(
+            [("type", "=", "sale")], limit=1)[0]
+        mv = registry.get("account.move").create({
+            "journal_id": journal, "state": "posted",
+            "move_type": "out_invoice", "date": "2026-02-01"})
+        Line = registry.get("account.move.line")
+        Line.create({"move_id": mv, "account_id": _acc("1200"), "debit": 50.0,
+                     "partner_id": 999999})  # orphan: partner deleted upstream
+        Line.create({"move_id": mv, "account_id": _acc("4000"), "credit": 50.0})
+        rows = registry.get("account.report").general_ledger()  # must not raise IndexError
+        gl = [r for r in rows if r["debit"] == 50.0]
+        self.assertTrue(gl)
+        self.assertEqual(gl[0]["partner"], "")
+
     def test_fiscal_position_maps_tax_and_account_on_sale_invoice(self):
         Tax = registry.get("account.tax")
         src = Tax.create({"name": "P1 SRC 15%", "amount": 15.0, "type": "percent",
