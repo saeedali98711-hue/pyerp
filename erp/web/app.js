@@ -278,6 +278,160 @@ function toggleTheme() {
   } catch (e) {}
 })();
 
+/* 🎨 brand color picker — any color, saved per device; day/night stays separate (🌙). */
+const BRAND_PRESETS = [
+  { name: "بنفسجي 2050", p: "#6d5efc", a: "#22d3ee" },
+  { name: "سماوي", p: "#0284c7", a: "#2dd4bf" },
+  { name: "فيروزي", p: "#0d9488", a: "#22d3ee" },
+  { name: "أخضر", p: "#059669", a: "#84cc16" },
+  { name: "ليموني", p: "#65a30d", a: "#facc15" },
+  { name: "ذهبي", p: "#d97706", a: "#f59e0b" },
+  { name: "برتقالي", p: "#ea580c", a: "#f43f5e" },
+  { name: "أحمر", p: "#dc2626", a: "#f97316" },
+  { name: "وردي", p: "#e11d48", a: "#fb7185" },
+  { name: "ماجنتا", p: "#c026d3", a: "#e879f9" },
+  { name: "نيلي", p: "#4f46e5", a: "#818cf8" },
+  { name: "أزرق ليلي", p: "#2563eb", a: "#38bdf8" },
+];
+const BRAND_DEFAULT = BRAND_PRESETS[0];
+function _hexToHsl(hex) {
+  let h = String(hex || "").replace("#", "");
+  if (h.length === 3) h = h.split("").map(c => c + c).join("");
+  const n = parseInt(h || "000000", 16);
+  const r = ((n >> 16) & 255) / 255, g = ((n >> 8) & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  let hue = 0, s = 0;
+  const l = (mx + mn) / 2;
+  if (mx !== mn) {
+    const d = mx - mn;
+    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    if (mx === r) hue = (g - b) / d + (g < b ? 6 : 0);
+    else if (mx === g) hue = (b - r) / d + 2;
+    else hue = (r - g) / d + 4;
+    hue *= 60;
+  }
+  return { h: hue, s: s * 100, l: l * 100 };
+}
+function _hslToHex(h, s, l) {
+  h = (((h % 360) + 360) % 360) / 360;
+  s = Math.max(0, Math.min(100, s)) / 100;
+  l = Math.max(0, Math.min(100, l)) / 100;
+  const f = (p, q, t) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  let r, g, b;
+  if (s === 0) { r = g = b = l; }
+  else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    r = f(p, q, h + 1 / 3); g = f(p, q, h); b = f(p, q, h - 1 / 3);
+  }
+  const to = (x) => Math.round(x * 255).toString(16).padStart(2, "0");
+  return "#" + to(r) + to(g) + to(b);
+}
+function _shiftLight(hex, dl) {
+  const c = _hexToHsl(hex);
+  return _hslToHex(c.h, c.s, Math.max(4, Math.min(94, c.l + dl)));
+}
+function _shiftHueLight(hex, deg, minL, maxL) {
+  const c = _hexToHsl(hex);
+  return _hslToHex(c.h + deg, Math.max(c.s, 55), Math.max(minL, Math.min(maxL, c.l + 4)));
+}
+function _clampLight(hex, minL, maxL) {
+  const c = _hexToHsl(hex);
+  return _hslToHex(c.h, c.s, Math.max(minL, Math.min(maxL, c.l)));
+}
+function currentBrand() {
+  try {
+    const b = JSON.parse(localStorage.getItem("pyerp_brand") || "null");
+    if (b && b.p && b.a) return { p: b.p.toLowerCase(), a: b.a.toLowerCase() };
+  } catch (e) {}
+  return { p: BRAND_DEFAULT.p, a: BRAND_DEFAULT.a };
+}
+function applyBrandColor(p, a, silent) {
+  p = String(p || BRAND_DEFAULT.p).toLowerCase();
+  a = String(a || BRAND_DEFAULT.a).toLowerCase();
+  const d = _shiftLight(p, -14);
+  const rootEl = document.documentElement;
+  rootEl.style.setProperty("--primary", p);
+  rootEl.style.setProperty("--primary-dark", d);
+  rootEl.style.setProperty("--accent", a);
+  try { localStorage.setItem("pyerp_brand", JSON.stringify({ p: p, a: a, d: d })); } catch (e) {}
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = p;
+  if (!silent) toast("تم تغيير لون النظام 🎨");
+}
+function resetBrandColor() {
+  try { localStorage.removeItem("pyerp_brand"); } catch (e) {}
+  const st = document.documentElement.style;
+  st.removeProperty("--primary");
+  st.removeProperty("--primary-dark");
+  st.removeProperty("--accent");
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = BRAND_DEFAULT.p;
+  closeColorPanel();
+  toast("رجع اللون الافتراضي");
+}
+function closeColorPanel() {
+  const p = document.getElementById("color-panel");
+  if (p) p.remove();
+}
+function toggleColorPanel() {
+  const old = document.getElementById("color-panel");
+  if (old) { old.remove(); return; }
+  const anchor = document.getElementById("color-toggle");
+  const r = anchor ? anchor.getBoundingClientRect() : { right: window.innerWidth - 70, bottom: 64 };
+  const cur = currentBrand();
+  const panel = el("div", { class: "color-panel", id: "color-panel" });
+  panel.style.top = (r.bottom + 10) + "px";
+  panel.style.right = Math.max(8, window.innerWidth - r.right) + "px";
+  panel.appendChild(el("h4", {}, "🎨 لون النظام"));
+  panel.appendChild(el("div", { class: "cp-desc" }, "اختر أي لون — يطبّق فوراً على النظام كله ويُحفظ على هذا الجهاز. الليل/النهار من زر 🌙 لوحده."));
+  const grid = el("div", { class: "color-grid" });
+  BRAND_PRESETS.forEach(b => {
+    const active = cur.p.toLowerCase() === b.p.toLowerCase();
+    grid.appendChild(el("button", {
+      class: "color-swatch" + (active ? " active" : ""),
+      title: b.name,
+      onclick: (ev) => { ev.stopPropagation(); applyBrandColor(b.p, b.a); closeColorPanel(); },
+    }, [
+      el("span", { class: "sw-dot", style: "background:linear-gradient(135deg," + b.p + "," + b.a + ")" }),
+      active ? el("span", { class: "sw-check" }, "✓") : null,
+    ]));
+  });
+  panel.appendChild(grid);
+  const customRow = el("div", { class: "color-custom-row" }, [
+    el("label", { class: "color-custom" }, [
+      el("input", {
+        type: "color", id: "brand-color-input", value: cur.p,
+        onchange: (ev) => {
+          const v = _clampLight(ev.target.value, 35, 62);
+          applyBrandColor(v, _shiftHueLight(v, 140, 42, 58));
+          closeColorPanel();
+        },
+      }),
+      el("span", {}, "🌈 أي لون آخر"),
+    ]),
+    el("button", { class: "btn sm", onclick: () => resetBrandColor() }, "الافتراضي"),
+  ]);
+  panel.appendChild(customRow);
+  document.body.appendChild(panel);
+  setTimeout(() => {
+    const close = (ev) => {
+      if (!panel.contains(ev.target)) {
+        closeColorPanel();
+        document.removeEventListener("pointerdown", close);
+      }
+    };
+    document.addEventListener("pointerdown", close);
+  }, 0);
+}
+
 function el(tag, attrs = {}, children = []) {
   const e = document.createElement(tag);
   for (const k in attrs) {

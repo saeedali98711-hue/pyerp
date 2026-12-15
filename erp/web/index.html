@@ -9,7 +9,7 @@
   <title>PyERP v14.0</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
   <script>
-    /* Apply the saved day/night choice before first paint (no flash). */
+    /* Apply saved day/night + brand color before first paint (no flash). */
     (function () {
       try {
         localStorage.removeItem("pyerp_theme_preset");
@@ -17,13 +17,22 @@
         if (localStorage.getItem("pyerp_theme") === "dark") {
           document.documentElement.classList.add("dark");
         }
+        var b = JSON.parse(localStorage.getItem("pyerp_brand") || "null");
+        if (b && b.p && b.a) {
+          var s = document.documentElement.style;
+          s.setProperty("--primary", b.p);
+          s.setProperty("--accent", b.a);
+          if (b.d) s.setProperty("--primary-dark", b.d);
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.content = b.p;
+        }
       } catch (e) {}
     })();
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Orbitron:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/static/style.css?v=36">
+  <link rel="stylesheet" href="/static/style.css?v=37">
   <link rel="manifest" href="/static/manifest.json">
 </head>
 <body>
@@ -36,6 +45,7 @@
       <div class="topbar-apps" id="topbar-apps"></div>
       <div class="topbar-right">
         <button class="tb-btn" id="sidebar-toggle" title="القائمة الجانبية" onclick="toggleSidebar()">☰</button>
+        <button class="tb-btn tb-color" id="color-toggle" title="اختر لون النظام 🎨" onclick="toggleColorPanel()">🎨</button>
         <button class="tb-btn" id="theme-toggle" title="ليل / نهار" onclick="toggleTheme()">🌙</button>
         <span class="ver-chip" id="ver-chip">v14.0</span>
         <span class="user-chip" id="user-chip">admin</span>
@@ -58,7 +68,7 @@
   <div id="modal-root"></div>
   <script src="https://unpkg.com/@zxing/library@0.20.1/umd/index.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-  <script src="/static/app.js?v=94"></script>
+  <script src="/static/app.js?v=95"></script>
   <script>
     setTimeout(function () {
       var sp = document.getElementById("splash");
