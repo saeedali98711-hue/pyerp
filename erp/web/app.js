@@ -162,6 +162,12 @@ const APPS = [
     { title: "📊 الصلاحيات القادمة", report: "expiry" },
     { title: "📊 تقييم المخزون", report: "valuation" },
   ]},
+  { id: "fleet", title: "الحركة", icon: "🚚", menus: [
+    { title: "📊 لوحة الحركة", custom: "fleet_dash", desc: "العربيات والسواقين الجاهزين وتكاليف الشهر" },
+    { title: "🧾 حركات النقل", model: "fleet.trip", desc: "رحلات التوصيل والنقل وتكاليفها" },
+    { title: "🚐 العربيات", model: "fleet.vehicle", desc: "أسطول النقل والتراخيص والعداد" },
+    { title: "🧑‍✈️ السواقين", model: "fleet.driver", desc: "بيانات السائقين والرخص" },
+  ]},
   { id: "crm", title: "علاقات العملاء", icon: "📈", menus: [
     { title: "الفرص", model: "crm.lead", desc: "خط المبيعات" },
     { title: "المراحل", model: "crm.stage", desc: "مراحل الفرص" },
@@ -2325,6 +2331,95 @@ async function loadToday() {
   focusScan();
 }
 
+async function openFleetDashboard() {
+  stopPosCamera();
+  currentModel = null; currentMenuKey = "fleet_dash";
+  renderSidebar(APPS.find(a => a.id === "fleet"));
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  const head = el("div", { class: "view-head" }, [
+    el("h2", {}, "🚚 لوحة الحركة — النقل والعربيات والسواقين"),
+    el("button", { class: "btn primary", onclick: () => openForm("fleet.trip", null, { title: "حركات النقل", model: "fleet.trip" }) }, "➕ رحلة جديدة"),
+  ]);
+  content.appendChild(head);
+  const wrap = el("div", {}, el("div", { class: "empty" }, "جاري التحميل…"));
+  content.appendChild(wrap);
+  const fmt = n => Number(n || 0).toLocaleString("en-US");
+  const STATE_AR = { planned: "مخططة", on_trip: "في الطريق", done: "مكتملة", cancelled: "ملغاة" };
+  const TYPE_AR = { delivery: "توصيل لفرع", transfer: "نقل بين الفروع", pickup: "استلام من مورد", customer: "توصيل لعميل", other: "أخرى" };
+  function mkTable(title, cols, rows, emptyText) {
+    const box = el("div", { style: "margin-top:18px" }, [el("h3", { style: "margin:0 0 8px" }, title)]);
+    if (!rows || !rows.length) { box.appendChild(el("div", { class: "empty" }, emptyText || "لا توجد بيانات")); return box; }
+    const tw = el("div", { class: "table-scroll" });
+    const table = el("table", { class: "data" });
+    const thead = el("thead"); const hr = el("tr");
+    cols.forEach(c => hr.appendChild(el("th", {}, c[0])));
+    thead.appendChild(hr); table.appendChild(thead);
+    const tbody = el("tbody");
+    rows.forEach(r => {
+      const tr = el("tr");
+      cols.forEach(c => tr.appendChild(el("td", {}, String(c[1](r)))));
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody); tw.appendChild(table); box.appendChild(tw);
+    return box;
+  }
+  try {
+    const d = await rpc("fleet.report", "dashboard");
+    wrap.innerHTML = "";
+    const v = d.vehicles || {}, dr = d.drivers || {}, m = d.month || {};
+    const tiles = [
+      ["عربيات جاهزة", v.available + " / " + v.total, "🚐", "#16a34a"],
+      ["في رحلة الآن", d.trips_active_count, "🛣️", "#2563eb"],
+      ["سواقين جاهزين", dr.available + " / " + dr.total, "🧑‍✈️", "#7c3aed"],
+      ["رحلات اليوم", d.trips_today, "🧾", "#d97706"],
+      ["رحلات الشهر", m.trips, "📅", "#0891b2"],
+      ["كيلومترات الشهر", fmt(m.km), "📍", "#db2777"],
+      ["وقود الشهر", fmt(m.fuel), "⛽", "#dc2626"],
+      ["تكاليف نقل الشهر", fmt(m.costs), "💰", "#714b67"],
+    ];
+    const grid = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px" });
+    tiles.forEach(([label, val, ic, col]) => {
+      grid.appendChild(el("div", { class: "kpi-tile", style: "border-top:3px solid " + col }, [
+        el("div", { style: "display:flex;justify-content:space-between;align-items:center" }, [
+          el("div", { style: "font-size:22px" }, ic),
+          el("div", { class: "kpi-num", style: "font-size:19px;font-weight:800;color:" + col }, String(val)),
+        ]),
+        el("div", { style: "color:var(--muted);font-size:12.5px;margin-top:8px;font-weight:600" }, label),
+      ]));
+    });
+    wrap.appendChild(grid);
+    wrap.appendChild(mkTable("🛣️ رحلات جارية الآن", [
+      ["الرحلة", r => r.ref], ["العربية", r => r.vehicle], ["السائق", r => r.driver],
+      ["إلى", r => r.to || r.branch || "—"], ["منذ", r => (r.date_start || "").slice(0, 16).replace("T", " ")],
+    ], d.active_trips, "لا توجد رحلات جارية الآن ✔"));
+    if (d.alerts && d.alerts.length) {
+      wrap.appendChild(mkTable("⚠️ تنبيهات تراخيص (خلال 30 يوماً)", [
+        ["النوع", r => r.kind], ["الاسم / اللوحة", r => r.name], ["البند", r => r.field],
+        ["ينتهي في", r => r.expiry], ["متبقي بالأيام", r => r.days_left < 0 ? "منتهٍ منذ " + Math.abs(r.days_left) : r.days_left],
+      ], d.alerts, ""));
+    }
+    wrap.appendChild(mkTable("🚐 تكاليف الشهر حسب العربية", [
+      ["العربية", r => r.vehicle], ["رحلات", r => r.trips], ["كم", r => fmt(r.km)],
+      ["وقود", r => fmt(r.fuel)], ["إجمالي التكاليف", r => fmt(r.costs)],
+    ], d.by_vehicle, "لا توجد رحلات مكتملة هذا الشهر بعد"));
+    wrap.appendChild(mkTable("🧑‍✈️ تكاليف الشهر حسب السائق", [
+      ["السائق", r => r.driver], ["رحلات", r => r.trips], ["كم", r => fmt(r.km)],
+      ["بدلات ومصاريف", r => fmt(r.allowance)], ["إجمالي التكاليف", r => fmt(r.costs)],
+    ], d.by_driver, "لا توجد رحلات مكتملة هذا الشهر بعد"));
+    wrap.appendChild(mkTable("🧾 آخر الرحلات", [
+      ["الرحلة", r => r.ref], ["النوع", r => TYPE_AR[r.type] || r.type || ""],
+      ["الحالة", r => STATE_AR[r.state] || r.state || ""],
+      ["العربية", r => r.vehicle], ["السائق", r => r.driver],
+      ["إلى", r => r.to || r.branch || "—"],
+      ["المسافة (كم)", r => fmt(r.distance)], ["التكلفة", r => fmt(r.total_cost)],
+    ], d.recent_trips, "لا توجد رحلات بعد"));
+  } catch (e) {
+    wrap.innerHTML = "";
+    wrap.appendChild(el("div", { style: "padding:24px;color:#c00" }, "خطأ في تحميل لوحة الحركة: " + (e.message || String(e))));
+  }
+}
+
 async function openBranchesDashboard() {
   currentModel = null; currentMenuKey = "branches_dash";
   renderSidebar(APPS.find(a => a.id === "branches"));
@@ -2592,6 +2687,7 @@ async function openList(menu) {
   if (menu.custom === "branches_dash") return openBranchesDashboard();
   if (menu.custom === "branch_wizard") return openBranchWizard();
   if (menu.custom === "lot_trace") return openLotTrace();
+  if (menu.custom === "fleet_dash") return openFleetDashboard();
   if (menu.custom === "branch_receipt") return openBranchReceipt();
   if (menu.report) return openReport(menu);
   if (menu.import) return openImport();
@@ -4148,6 +4244,7 @@ const CUSTOM_METHODS = {
   "mail.mail": ["action_send"],
   "payment.transaction": ["action_authorize","action_capture"],
   "shipping.shipment": ["action_ship","action_deliver"],
+  "fleet.trip": ["action_start","action_finish","action_cancel"],
   "quality.inspection": ["evaluate"],
   "maintenance.request": ["action_open","action_done"],
   "hr.leave": ["action_confirm","action_done"],

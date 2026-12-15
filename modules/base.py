@@ -473,8 +473,9 @@ def setup():
              "mrp.bom", "mrp.bom.line", "mrp.workcenter",
              "mrp.routing.step", "mrp.workorder", "quality.check",
              "quality.inspection", "maintenance.equipment",
-             "maintenance.request"] + _common_write,
-            ["stock.valuation", "stock.cost.layer", "stock.report",
+              "maintenance.request", "fleet.vehicle", "fleet.driver",
+              "fleet.trip"] + _common_write,
+            ["stock.valuation", "stock.cost.layer", "stock.report", "fleet.report",
              "sale.order", "sale.order.line", "purchase.order",
              "purchase.order.line", "res.partner", "ir.filters"]
             + _common_read),
@@ -518,7 +519,7 @@ def setup():
     if not ResGroups.search([], limit=1):
         g_admin = ResGroups.create({"name": "مدير النظام", "menu_access": "all"})
         ResGroups.create({"name": "محاسب", "menu_access": "accounting,sales,purchase"})
-        ResGroups.create({"name": "أمين مخزن", "menu_access": "inventory,mrp"})
+        ResGroups.create({"name": "أمين مخزن", "menu_access": "inventory,mrp,fleet"})
         ResGroups.create({"name": "كاشير", "menu_access": "pos"})
         admin = ResUser.search([("login", "=", "admin")], limit=1)
         if admin:
