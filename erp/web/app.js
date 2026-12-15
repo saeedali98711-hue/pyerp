@@ -602,6 +602,82 @@ function renderTopbar() {
     tab.onclick = () => openApp(app.id);
     bar.appendChild(tab);
   });
+  initAppsScroll();
+  updateAppsScrollUI();
+}
+
+/* Topbar app strip scrolling: ‹ › buttons + wheel + mouse drag + edge fades.
+   RTL: scrollLeft is 0 at the first modules and goes negative towards the last. */
+function _appsScrollState() {
+  const bar = document.getElementById("topbar-apps");
+  if (!bar) return null;
+  const max = bar.scrollWidth - bar.clientWidth;
+  const rect = bar.getBoundingClientRect();
+  const first = bar.firstElementChild, last = bar.lastElementChild;
+  const atStart = !first || first.getBoundingClientRect().right >= rect.right - 4;
+  const atEnd = !last || last.getBoundingClientRect().left <= rect.left + 4;
+  return { bar, max, atStart, atEnd };
+}
+function updateAppsScrollUI() {
+  const st = _appsScrollState();
+  const bStart = document.getElementById("apps-scroll-start");
+  const bEnd = document.getElementById("apps-scroll-end");
+  if (!st || !bStart || !bEnd) return;
+  const overflow = st.max > 4;
+  bStart.style.visibility = overflow && !st.atStart ? "visible" : "hidden";
+  bEnd.style.visibility = overflow && !st.atEnd ? "visible" : "hidden";
+  const fL = st.atEnd ? "black" : "transparent";
+  const fR = st.atStart ? "black" : "transparent";
+  const mask = overflow
+    ? `linear-gradient(90deg, ${fL}, black 26px, black calc(100% - 26px), ${fR})`
+    : "none";
+  st.bar.style.webkitMaskImage = mask;
+  st.bar.style.maskImage = mask;
+}
+function initAppsScroll() {
+  const bar = document.getElementById("topbar-apps");
+  const bStart = document.getElementById("apps-scroll-start");
+  const bEnd = document.getElementById("apps-scroll-end");
+  if (!bar || bar.dataset.scrollWired) return;
+  bar.dataset.scrollWired = "1";
+  if (bStart) bStart.onclick = () => bar.scrollBy({ left: 260, behavior: "smooth" });
+  if (bEnd) bEnd.onclick = () => bar.scrollBy({ left: -260, behavior: "smooth" });
+  bar.addEventListener("scroll", updateAppsScrollUI, { passive: true });
+  window.addEventListener("resize", updateAppsScrollUI);
+  if (window.ResizeObserver) new ResizeObserver(updateAppsScrollUI).observe(bar);
+  /* mouse wheel -> horizontal */
+  bar.addEventListener("wheel", (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      bar.scrollLeft -= e.deltaY;
+    }
+  }, { passive: false });
+  /* drag to scroll with the mouse (content follows the pointer) */
+  let dragging = false, startX = 0, startScroll = 0, moved = 0, suppress = false;
+  bar.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse") return;
+    dragging = true; moved = 0;
+    startX = e.clientX; startScroll = bar.scrollLeft;
+    bar.classList.add("dragging");
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - startX;
+    moved = Math.max(moved, Math.abs(dx));
+    bar.scrollLeft = startScroll + dx;
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    bar.classList.remove("dragging");
+    if (moved > 6) { suppress = true; setTimeout(() => { suppress = false; }, 50); }
+  };
+  bar.addEventListener("pointerup", endDrag);
+  bar.addEventListener("pointercancel", endDrag);
+  bar.addEventListener("click", (e) => {
+    if (suppress) { e.stopPropagation(); e.preventDefault(); suppress = false; }
+  }, true);
+  updateAppsScrollUI();
 }
 
 /* ---------- Sidebar ---------- */

@@ -1301,3 +1301,20 @@ table.data thead th {
 .topbar { background: var(--chrome, rgba(11,12,16,.92)); }
 html.dark .topbar { background: var(--chrome, rgba(16,18,24,.88)); }
 .toast { background: var(--chrome, #101216); }
+
+/* topbar app strip: visible slim scrollbar, chevron buttons, drag cursor */
+.topbar-apps {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255,255,255,.35) transparent;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.topbar-apps::-webkit-scrollbar { display: block; height: 4px; }
+.topbar-apps::-webkit-scrollbar-thumb { background: rgba(255,255,255,.35); border: none; border-radius: 99px; }
+.topbar-apps::-webkit-scrollbar-track { background: transparent; }
+.topbar-apps.dragging { cursor: grabbing; }
+.tb-scroll-btn { flex-shrink: 0; font-size: 19px; line-height: 1; padding: 0 5px; }
+@media (max-width: 860px) {
+  .tb-scroll-btn { display: none; }
+}
