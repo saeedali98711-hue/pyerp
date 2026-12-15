@@ -1177,9 +1177,98 @@ async function openLotTrace() {
   const out = el("div", { style: "margin-top:14px" }, el("div", { class: "empty" }, "امسح ملصق باركود الدفعة لعرض حركتها من الاستلام حتى البيع"));
   const goBtn = el("button", { class: "btn primary", onclick: () => traceCode(codeI.value) }, "🔍 تتبع");
   content.appendChild(el("div", { class: "scan-bar" }, [codeI, goBtn]));
+  const camMsg = el("div", { style: "min-height:22px;font-weight:700;margin-bottom:8px" });
+  const camBtn = el("button", { class: "btn primary", style: "width:100%;margin-bottom:10px;padding:13px;font-size:15px" }, "📷 مسح باركود الدفعة بالكاميرا");
+  const camVideo = el("video", { class: "pos-cam-video", autoplay: "autoplay", playsinline: "playsinline", muted: "muted" });
+  const camWrap = el("div", { class: "pos-cam-wrap", style: "display:none" }, [camVideo]);
+  content.appendChild(camMsg);
+  content.appendChild(camBtn);
+  content.appendChild(camWrap);
   content.appendChild(out);
   codeI.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); traceCode(codeI.value); } };
   setTimeout(() => codeI.focus(), 50);
+
+  /* 📷 camera scan of the lot label (same engine as POS / branch receipt) */
+  let camStream = null, camTimer = null, camReader = null, camRunning = false;
+  let lastCode = "", lastCodeAt = 0;
+
+  function stopTraceCamera() {
+    camRunning = false;
+    if (camTimer) { clearInterval(camTimer); camTimer = null; }
+    if (camReader) { try { camReader.reset(); } catch (e) {} camReader = null; }
+    if (camStream) { camStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); camStream = null; }
+    try { camVideo.srcObject = null; } catch (e) {}
+    camWrap.style.display = "none";
+    camBtn.textContent = "📷 مسح باركود الدفعة بالكاميرا";
+  }
+  window.__posStopCam = stopTraceCamera;
+
+  function onScannedCode(raw) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    const now = Date.now();
+    if (code === lastCode && now - lastCodeAt < 1500) return;
+    lastCode = code; lastCodeAt = now;
+    codeI.value = code;
+    camMsg.textContent = "✔ تم مسح: " + code;
+    camMsg.style.color = "var(--ok)";
+    try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+    stopTraceCamera();
+    traceCode(code);
+  }
+
+  async function startTraceCamera() {
+    if (camRunning) { stopTraceCamera(); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camMsg.textContent = "الكاميرا غير متاحة في هذا المتصفح — اكتب الباركود يدوياً";
+      camMsg.style.color = "var(--danger)";
+      return;
+    }
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    } catch (e) {
+      camMsg.textContent = "تعذر فتح الكاميرا: " + (e.message || String(e)) + " — اكتب الباركود يدوياً (تأكد من فتح النظام عبر HTTPS على الهاتف)";
+      camMsg.style.color = "var(--danger)";
+      return;
+    }
+    camVideo.srcObject = camStream;
+    camWrap.style.display = "";
+    camRunning = true;
+    camBtn.textContent = "⏹ إيقاف الكاميرا";
+    camMsg.textContent = "وجّه الكاميرا لملصق باركود الدفعة…";
+    camMsg.style.color = "var(--muted)";
+    try { await camVideo.play(); } catch (e) {}
+    if ("BarcodeDetector" in window) {
+      let detector = null;
+      try { detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] }); } catch (e) { detector = null; }
+      if (detector) {
+        camTimer = setInterval(async () => {
+          if (!camRunning) return;
+          try {
+            const codes = await detector.detect(camVideo);
+            if (codes && codes.length) onScannedCode(codes[0].rawValue);
+          } catch (e) {}
+        }, 200);
+      }
+    }
+    if (!camTimer && window.ZXing && ZXing.BrowserMultiFormatReader) {
+      try {
+        camReader = new ZXing.BrowserMultiFormatReader();
+        const pr = camReader.decodeFromVideoElementContinuously(camVideo, (result, err) => {
+          if (result) onScannedCode(result.getText());
+        });
+        if (pr && pr.catch) pr.catch(() => {});
+      } catch (e) {
+        camMsg.textContent = "تعذر تشغيل قارئ الباركود — اكتب الباركود يدوياً";
+        camMsg.style.color = "var(--danger)";
+      }
+    }
+    if (!camTimer && !camReader) {
+      camMsg.textContent = "لا يوجد قارئ باركود متاح في هذا المتصفح — اكتب الباركود يدوياً أو استخدم قارئاً خارجياً";
+      camMsg.style.color = "var(--danger)";
+    }
+  }
+  camBtn.onclick = () => { if (camRunning) stopTraceCamera(); else startTraceCamera(); };
 
   async function traceCode(raw) {
     const code = String(raw || "").trim();
