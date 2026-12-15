@@ -453,8 +453,10 @@ function toggleColorPanel() {
   const r = anchor ? anchor.getBoundingClientRect() : { right: window.innerWidth - 70, bottom: 64 };
   const cur = currentBrand();
   const panel = el("div", { class: "color-panel", id: "color-panel" });
+  const pw = Math.min(300, window.innerWidth * 0.92);
+  const leftPos = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - pw - 8));
+  panel.style.left = leftPos + "px";
   panel.style.top = (r.bottom + 10) + "px";
-  panel.style.right = Math.max(8, window.innerWidth - r.right) + "px";
   panel.appendChild(el("h4", {}, "لون النظام"));
   panel.appendChild(el("div", { class: "cp-desc" }, "اختر أي لون — بتتلوّن بيه الخلفية والبطاقات والقوائم والشريط العلوي كله بتناغم هادئ، ويُحفظ على هذا الجهاز. الليل/النهار من زر القمر لوحده."));
   const grid = el("div", { class: "color-grid" });
@@ -486,6 +488,14 @@ function toggleColorPanel() {
   ]);
   panel.appendChild(customRow);
   document.body.appendChild(panel);
+  const pr = panel.getBoundingClientRect();
+  if (pr.bottom > window.innerHeight - 8) {
+    panel.style.top = Math.max(8, window.innerHeight - pr.height - 8) + "px";
+  }
+  if (pr.right > window.innerWidth - 8) {
+    panel.style.left = Math.max(8, window.innerWidth - pr.width - 8) + "px";
+  }
+  if (pr.left < 8) panel.style.left = "8px";
   setTimeout(() => {
     const close = (ev) => {
       if (!panel.contains(ev.target)) {

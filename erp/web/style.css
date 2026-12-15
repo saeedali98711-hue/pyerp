@@ -1425,3 +1425,12 @@ html.dark .topbar { background: var(--chrome, rgba(16,18,24,.88)); }
   .login-card { padding: 30px 22px 22px; }
   .login-wrap::after { font-size: 78vw; }
 }
+
+/* color panel becomes a bottom sheet on phones (never clipped at screen edges) */
+@media (max-width: 720px) {
+  .color-panel {
+    left: 8px !important; right: 8px !important; top: auto !important;
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    width: auto; max-width: none; max-height: 72vh;
+  }
+}
