@@ -8,7 +8,26 @@
   <meta name="description" content="PyERP">
   <title>PyERP v14.0</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
-  <link rel="stylesheet" href="/static/style.css?v=34">
+  <script>
+    /* Apply the saved theme preset before first paint (no flash). */
+    (function () {
+      try {
+        var p = localStorage.getItem("pyerp_theme_preset");
+        var dark = { cyber: 1, nebula: 1, midnight: 1 };
+        if (!p) {
+          if (localStorage.getItem("pyerp_theme") === "dark") p = "nebula";
+          else {
+            var lc = localStorage.getItem("pyerp_color");
+            p = lc ? ({ violet: "royal", blue: "ocean", green: "forest", rose: "rose" }[lc] || "royal") : "cyber";
+          }
+          localStorage.setItem("pyerp_theme_preset", p);
+        }
+        document.documentElement.dataset.theme = p;
+        if (dark[p]) document.documentElement.classList.add("dark");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css?v=35">
   <link rel="manifest" href="/static/manifest.json">
 </head>
 <body>
@@ -44,7 +63,7 @@
   <div id="modal-root"></div>
   <script src="https://unpkg.com/@zxing/library@0.20.1/umd/index.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-  <script src="/static/app.js?v=92"></script>
+  <script src="/static/app.js?v=93"></script>
   <script>
     setTimeout(function () {
       var sp = document.getElementById("splash");

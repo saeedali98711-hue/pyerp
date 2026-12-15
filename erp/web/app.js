@@ -257,40 +257,97 @@ const APPS = [
   ]},
 ];
 
-const COLORS = ["violet", "blue", "green", "rose"];
-function applyColor(c) {
-  document.documentElement.dataset.color = c || "violet";
-  try { localStorage.setItem("pyerp_color", c || "violet"); } catch (e) {}
+const THEMES = [
+  { id: "cyber", name: "سايبر 2050", dark: true, g: "linear-gradient(135deg,#22d3ee,#a855f7)" },
+  { id: "nebula", name: "سديم بنفسجي", dark: true, g: "linear-gradient(135deg,#e879f9,#6366f1)" },
+  { id: "midnight", name: "منتصف الليل", dark: true, g: "linear-gradient(135deg,#0284c7,#38bdf8)" },
+  { id: "royal", name: "رويال", dark: false, g: "linear-gradient(135deg,#6d5efc,#06b6d4)" },
+  { id: "ocean", name: "محيط", dark: false, g: "linear-gradient(135deg,#0284c7,#2dd4bf)" },
+  { id: "sunset", name: "غروب", dark: false, g: "linear-gradient(135deg,#f59e0b,#f43f5e)" },
+  { id: "forest", name: "غابة", dark: false, g: "linear-gradient(135deg,#059669,#84cc16)" },
+  { id: "rose", name: "وردي", dark: false, g: "linear-gradient(135deg,#e11d48,#fb7185)" },
+];
+function currentThemeId() {
+  try { return localStorage.getItem("pyerp_theme_preset") || document.documentElement.dataset.theme || ""; }
+  catch (e) { return document.documentElement.dataset.theme || ""; }
 }
-function cycleColor() {
-  let cur = "violet";
-  try { cur = localStorage.getItem("pyerp_color") || "violet"; } catch (e) {}
-  const next = COLORS[(COLORS.indexOf(cur) + 1) % COLORS.length];
-  applyColor(next);
-  toast("\u0627\u0644\u062b\u064a\u0645: " + next);
-}
-(function initColor() {
-  let c = "violet";
-  try { c = localStorage.getItem("pyerp_color") || "violet"; } catch (e) {}
-  document.documentElement.dataset.color = c;
-})();
-
-function toggleTheme() {
-  const dark = document.documentElement.classList.toggle("dark");
+function applyThemePreset(id, silent) {
+  const t = THEMES.find(x => x.id === id) || THEMES.find(x => x.id === "royal");
+  const rootEl = document.documentElement;
+  rootEl.dataset.theme = t.id;
+  rootEl.classList.toggle("dark", !!t.dark);
+  try { localStorage.setItem("pyerp_theme_preset", t.id); } catch (e) {}
   const btn = document.getElementById("theme-toggle");
-  if (btn) btn.textContent = dark ? "☀️" : "🌙";
-  try { localStorage.setItem("pyerp_theme", dark ? "dark" : "light"); } catch (e) {}
+  if (btn) btn.textContent = t.dark ? "☀️" : "🌙";
+  if (!silent) toast("الثيم: " + t.name);
+  return t;
 }
-(function initTheme() {
+function closeThemePanel() {
+  const p = document.getElementById("theme-panel");
+  if (p) p.remove();
+}
+function toggleThemePanel() {
+  const old = document.getElementById("theme-panel");
+  if (old) { old.remove(); return; }
+  const anchor = document.getElementById("color-toggle");
+  const r = anchor ? anchor.getBoundingClientRect() : { right: window.innerWidth - 70, bottom: 64 };
+  const panel = el("div", { class: "theme-panel", id: "theme-panel" });
+  panel.style.top = (r.bottom + 10) + "px";
+  panel.style.right = Math.max(8, window.innerWidth - r.right) + "px";
+  panel.style.maxHeight = "calc(100vh - 90px)";
+  panel.style.overflowY = "auto";
+  panel.appendChild(el("h4", {}, "🎨 ثيمات 2050"));
+  panel.appendChild(el("div", { class: "tp-desc" }, "اختر مظهر النظام — يُحفظ تلقائياً على هذا الجهاز"));
+  const grid = el("div", { class: "theme-grid" });
+  const activeId = document.documentElement.dataset.theme || "";
+  THEMES.forEach(t => {
+    const active = activeId === t.id;
+    const opt = el("button", {
+      class: "theme-opt" + (active ? " active" : ""),
+      onclick: (ev) => { ev.stopPropagation(); applyThemePreset(t.id); closeThemePanel(); },
+    }, [
+      el("span", { class: "theme-dot", style: "background:" + t.g }),
+      el("span", {}, t.name + (t.dark ? " 🌙" : " ☀️")),
+      active ? el("span", { class: "theme-check" }, "✓") : null,
+    ]);
+    grid.appendChild(opt);
+  });
+  panel.appendChild(grid);
+  document.body.appendChild(panel);
+  setTimeout(() => {
+    const close = (ev) => {
+      if (!panel.contains(ev.target)) {
+        closeThemePanel();
+        document.removeEventListener("pointerdown", close);
+      }
+    };
+    document.addEventListener("pointerdown", close);
+  }, 0);
+}
+/* 🎨 button (index.html) opens the theme picker; ☀/🌙 flips flagship dark/light. */
+function cycleColor() { toggleThemePanel(); }
+function toggleTheme() {
+  const cur = THEMES.find(x => x.id === currentThemeId());
+  const isDark = document.documentElement.classList.contains("dark") || !!(cur && cur.dark);
+  applyThemePreset(isDark ? "royal" : "cyber");
+}
+(function initThemePreset() {
   try {
-    if (localStorage.getItem("pyerp_theme") === "dark") {
-      document.documentElement.classList.add("dark");
-      document.addEventListener("DOMContentLoaded", () => {
-        const b = document.getElementById("theme-toggle");
-        if (b) b.textContent = "☀️";
-      });
+    let preset = localStorage.getItem("pyerp_theme_preset");
+    if (!preset) {
+      const legacyDark = localStorage.getItem("pyerp_theme") === "dark";
+      const legacyColor = localStorage.getItem("pyerp_color");
+      if (legacyDark) preset = "nebula";
+      else if (legacyColor) preset = { violet: "royal", blue: "ocean", green: "forest", rose: "rose" }[legacyColor] || "royal";
+      else preset = "cyber"; // brand-new visitor: 2050 default
     }
+    applyThemePreset(preset, true);
   } catch (e) {}
+  document.addEventListener("DOMContentLoaded", () => {
+    const t = THEMES.find(x => x.id === document.documentElement.dataset.theme);
+    const b = document.getElementById("theme-toggle");
+    if (b) b.textContent = (t && t.dark) || document.documentElement.classList.contains("dark") ? "☀️" : "🌙";
+  });
 })();
 
 function el(tag, attrs = {}, children = []) {
