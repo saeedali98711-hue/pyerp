@@ -23,6 +23,81 @@ try { AUTH_TOKEN = localStorage.getItem("pyerp_token"); } catch (e) {}
 
 function saveToken(t) { AUTH_TOKEN = t; try { t ? localStorage.setItem("pyerp_token", t) : localStorage.removeItem("pyerp_token"); } catch (e) {} }
 
+/* ---------- Browser Back / Forward navigation ----------
+   The SPA pushes a history entry for every screen (and for the record
+   form modal). Back closes the form first, then returns to the previous
+   screen, and at the root it stays inside the system instead of exiting. */
+let NAV_CURRENT = { v: "page", page: "login" };
+let NAV_RESTORING = false;
+function navPush(st) {
+  if (NAV_RESTORING) return;
+  try { if (JSON.stringify(st) === JSON.stringify(NAV_CURRENT)) return; } catch (e) {}
+  NAV_CURRENT = st;
+  try { history.pushState({ pyerpNav: st }, ""); } catch (e) {}
+}
+function navForMenu(menu) {
+  if (!menu) return { v: "page", page: "home" };
+  if (menu.custom === "pos_screen") return { v: "page", page: "pos" };
+  if (menu.custom === "branch_receipt") return { v: "page", page: "receipt" };
+  return { v: "page", page: "list", menu };
+}
+function navRenderPage(st) {
+  if (!st) { showHome(); return; }
+  if (st.page === "home") { showHome(); return; }
+  if (st.page === "dashboard") { openDashboard(); return; }
+  if (st.page === "pos") { openPosScreen(); return; }
+  if (st.page === "receipt") { openBranchReceipt(); return; }
+  if (st.page === "appHome" && st.appId) { openApp(st.appId); return; }
+  if (st.page === "list" && st.menu) { openList(st.menu); return; }
+  showHome();
+}
+function navCloseForm() {
+  try { stopPosCamera(); } catch (e) {}
+  const root = document.getElementById("modal-root");
+  if (root) root.innerHTML = "";
+}
+window.addEventListener("popstate", (e) => {
+  try {
+    const st = (e.state && e.state.pyerpNav) || null;
+    if (!AUTH_TOKEN) {
+      NAV_CURRENT = { v: "page", page: "login" };
+      try { history.replaceState({ pyerpNav: NAV_CURRENT }, ""); } catch (e2) {}
+      showLogin();
+      return;
+    }
+    const cur = NAV_CURRENT;
+    // Back from an open form: close the modal, keep the page beneath it.
+    if (cur && cur.v === "form" && (!st || st.v !== "form")) {
+      navCloseForm();
+      NAV_CURRENT = st || { v: "page", page: "home" };
+      if (!st) { try { history.pushState({ pyerpNav: NAV_CURRENT }, ""); } catch (e2) {} }
+      return;
+    }
+    // Forward into a form state: reopen it.
+    if (st && st.v === "form") {
+      NAV_CURRENT = st;
+      NAV_RESTORING = true;
+      try { openForm(st.model, st.id || null, st.menu || null); } finally { NAV_RESTORING = false; }
+      return;
+    }
+    // A dialog (print preview etc.) is open: close it, cancel the back.
+    const overlays = document.querySelectorAll(".modal-overlay");
+    if (overlays.length && cur && cur.v !== "form") {
+      overlays[overlays.length - 1].remove();
+      try { history.pushState({ pyerpNav: cur }, ""); } catch (e2) {}
+      return;
+    }
+    if (!st) {
+      // Reached the initial entry: stay inside the system.
+      try { history.pushState({ pyerpNav: cur || { v: "page", page: "home" } }, ""); } catch (e2) {}
+      return;
+    }
+    NAV_CURRENT = st;
+    NAV_RESTORING = true;
+    try { navRenderPage(st); } finally { NAV_RESTORING = false; }
+  } catch (err) {}
+});
+
 async function rpc(model, method, args = [], kwargs = {}) {
   const res = await fetch(API, {
     method: "POST",
@@ -453,6 +528,7 @@ document.addEventListener("keydown", e => {
 });
 
 async function showHome() {
+  navPush({ v: "page", page: "home" });
   currentApp = null;
   currentModel = null;
   currentMenuKey = null;
@@ -708,6 +784,7 @@ async function drawAnalytics(head, body, days) {
 }
 
 function showWelcome(app) {
+  navPush({ v: "page", page: "appHome", appId: app.id });
   const content = document.getElementById("content");
   content.innerHTML = "";
   const cards = el("div", { class: "cards" });
@@ -975,6 +1052,7 @@ async function openLotTrace() {
 }
 
 async function openBranchReceipt() {
+  navPush({ v: "page", page: "receipt" });
   stopPosCamera();
   currentModel = null; currentMenuKey = "branch_receipt";
   renderSidebar(APPS.find(a => a.id === currentApp) || APPS.find(a => a.id === "pos"));
@@ -1335,6 +1413,7 @@ async function openBranchReceipt() {
 }
 
 async function openPosScreen() {
+  navPush({ v: "page", page: "pos" });
   currentModel = null; currentMenuKey = "pos_screen";
   renderSidebar(APPS.find(a => a.id === "pos"));
   const content = document.getElementById("content");
@@ -1956,6 +2035,7 @@ async function openReport(menu) {
 }
 
 async function openDashboard() {
+  navPush({ v: "page", page: "dashboard" });
   currentModel = null;
   currentMenuKey = "dashboard";
   renderSidebar(APPS.find(a => a.id === currentApp));
@@ -2034,6 +2114,7 @@ function renderReportTable(wrap, rows) {
 }
 
 async function openList(menu) {
+  navPush(navForMenu(menu));
   if (menu.custom === "sessions") return openSessions();
   if (menu.custom === "pos_screen") return openPosScreen();
   if (menu.custom === "branches_dash") return openBranchesDashboard();
@@ -2567,6 +2648,7 @@ let editingId = null, editingModel = null, editingMenu = null, editingFields = {
 const STATE_LABELS = { draft: "مسودة", waiting: "انتظار", pending: "انتظار", ready: "جاهز", confirmed: "مؤكد", confirm: "تأكيد", validate: "اعتماد", refuse: "رفض", done: "مكتمل", cancel: "ملغي", open: "مفتوح", opened: "مفتوح", closed: "مغلق", paid: "مدفوع", posted: "مرحل", sale: "مؤكد", purchase: "أمر شراء", sent: "مُرسل", in_progress: "قيد التنفيذ", to_invoice: "بانتظار الفاتورة", invoiced: "تمت فوترته", partial: "جزئي", authorized: "مصرح", failed: "فشل", passed: "ناجح", won: "فائز", lost: "خاسر", expired: "منتهي", overdue: "متأخر", active: "نشط", inactive: "غير نشط", new: "جديد" };
 
 async function openForm(model, id, menu) {
+  navPush({ v: "form", model, id: id || 0, menu: menu || null });
   editingModel = model; editingId = id; editingMenu = menu;
   editingFields = modelsCache[model] || await rpc(model, "fields_get");
   const root = document.getElementById("modal-root");
