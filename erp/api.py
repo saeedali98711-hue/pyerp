@@ -104,7 +104,7 @@ _READONLY_CUSTOM_PREFIXES = ("get_", "is_", "check_", "trial_", "profit_",
                              "balance_", "general_", "cash_", "aging",
                              "dashboard", "home", "analytics", "by_",
                              "name_search", "display_for", "fields_get",
-                             "search", "read_", "totp_now", "totp_verify")
+                             "search", "read_", "traceability", "totp_now", "totp_verify")
 
 
 def _can(session, model, method):

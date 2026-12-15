@@ -226,6 +226,26 @@ class BarcodeTrackingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             Picking.action_receive_confirm(pk2, [{"product_id": prod_b, "qty": 1}])
 
+    def test_traceability_tolerates_deleted_picking(self):
+        Loc = registry.get("stock.location")
+        internal = Loc.create({"name": "مخزن يتيم التتبع", "usage": "internal"})
+        supplier_loc = Loc.create({"name": "موقع مورد يتيم", "usage": "supplier"})
+        p = self.Product.create({"name": "منتج يتيم التتبع", "tracking": "lot"})
+        Picking = registry.get("stock.picking")
+        Move = registry.get("stock.move")
+        pk = Picking.create({"picking_type": "incoming", "location_id": supplier_loc,
+                             "location_dest_id": internal})
+        mid = Move.create({"picking_id": pk, "product_id": p, "product_uom_qty": 4,
+                           "location_id": supplier_loc, "location_dest_id": internal})
+        Picking.action_done(pk)
+        lot_id = Move.read(mid, load=False)[0]["product_lot_id"]
+        self.assertTrue(lot_id)
+        Move.write(mid, {"picking_id": 999999})  # orphan: picking deleted upstream
+        data = self.Lot.traceability(lot_id)  # must not raise IndexError
+        self.assertEqual(len(data["moves"]), 1)
+        self.assertEqual(data["moves"][0]["picking"], "")
+        self.assertEqual(data["moves"][0]["qty"], 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()

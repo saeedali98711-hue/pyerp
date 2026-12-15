@@ -91,15 +91,27 @@ class StockLot(BaseModel):
         """Odoo-style lot traceability: on-hand by location, every move of
         this lot, the production that produced it (with its components),
         and the productions that consumed it."""
-        lot = cls.read(lot_id, load=False)[0]
-        prod = registry.get("product.product").read(lot["product_id"], load=False)[0]
+        def _one(model_name, rid):
+            if not rid:
+                return {}
+            recs = registry.get(model_name).read(rid, load=False)
+            return recs[0] if recs else {}
+
+        _lot_recs = cls.read(lot_id, load=False)
+        if not _lot_recs:
+            return {"lot": {"id": lot_id, "name": "", "barcode": "", "product_id": None,
+                            "product": "", "product_barcode": "", "expiration_date": "",
+                            "production_date": "", "on_hand": 0},
+                    "quants": [], "moves": [], "produced_by": [], "consumed_in": []}
+        lot = _lot_recs[0]
+        prod = _one("product.product", lot.get("product_id"))
         Loc = registry.get("stock.location")
         Quant = registry.get("stock.quant")
         internal = _internal_location_ids()
         quants, on_hand = [], 0.0
         for qid in Quant.search([("product_lot_id", "=", lot_id)]):
             qr = Quant.read(qid, load=False)[0]
-            loc = Loc.read(qr["location_id"], load=False)[0]
+            loc = _one("stock.location", qr.get("location_id"))
             qty = qr["quantity"] or 0.0
             quants.append({"location": loc.get("complete_name") or loc.get("name") or "",
                            "qty": qty, "reserved": qr.get("reserved") or 0.0})
@@ -108,16 +120,12 @@ class StockLot(BaseModel):
         moves = []
         for mid in registry.get("stock.move").search([("product_lot_id", "=", lot_id)]):
             mv = registry.get("stock.move").read(mid, load=False)[0]
-            pk = {}
-            if mv.get("picking_id"):
-                pk = registry.get("stock.picking").read(mv["picking_id"], load=False)[0]
-            partner = ""
-            if pk.get("partner_id"):
-                partner = registry.get("res.partner").read(pk["partner_id"], load=False)[0].get("name") or ""
+            pk = _one("stock.picking", mv.get("picking_id"))
+            partner = _one("res.partner", pk.get("partner_id")).get("name") or ""
             def _loc_name(lid):
                 if not lid:
                     return ""
-                r = Loc.read(lid, load=False)[0]
+                r = _one("stock.location", lid)
                 return r.get("complete_name") or r.get("name") or ""
             moves.append({
                 "picking": pk.get("name") or "", "picking_type": pk.get("picking_type") or "",
@@ -133,11 +141,11 @@ class StockLot(BaseModel):
             MO = registry.get("mrp.production")
             Line = registry.get("mrp.production.line")
             for moid in MO.search([("lot_id", "=", lot_id)]):
-                mo = MO.read(moid, load=False)[0]
+                mo = _one("mrp.production", moid)
                 comps = []
                 for lid in Line.search([("production_id", "=", moid)]):
                     ln = Line.read(lid, load=False)[0]
-                    cp = registry.get("product.product").read(ln["product_id"], load=False)[0]
+                    cp = _one("product.product", ln.get("product_id"))
                     comps.append({"product": cp.get("name") or "", "qty": ln["quantity"] or 0.0,
                                   "lot_id": ln.get("lot_id")})
                 produced_by.append({"mo": mo.get("name") or "", "state": mo.get("state") or "",
@@ -145,11 +153,10 @@ class StockLot(BaseModel):
                                     "qty": mo.get("quantity") or 0.0, "components": comps})
             for lid in Line.search([("lot_id", "=", lot_id)]):
                 ln = Line.read(lid, load=False)[0]
-                mo = MO.read(ln["production_id"], load=False)[0]
+                mo = _one("mrp.production", ln.get("production_id"))
                 consumed_by.append({"mo": mo.get("name") or "", "state": mo.get("state") or "",
                                     "product": prod.get("name") or "",
-                                    "finished": (registry.get("product.product").read(
-                                        mo["product_id"], load=False)[0].get("name") or ""),
+                                    "finished": (_one("product.product", mo.get("product_id")).get("name") or ""),
                                     "qty": ln["quantity"] or 0.0})
         except Exception:
             pass
