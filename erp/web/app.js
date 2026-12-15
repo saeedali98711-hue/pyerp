@@ -257,97 +257,25 @@ const APPS = [
   ]},
 ];
 
-const THEMES = [
-  { id: "cyber", name: "سايبر 2050", dark: true, g: "linear-gradient(135deg,#22d3ee,#a855f7)" },
-  { id: "nebula", name: "سديم بنفسجي", dark: true, g: "linear-gradient(135deg,#e879f9,#6366f1)" },
-  { id: "midnight", name: "منتصف الليل", dark: true, g: "linear-gradient(135deg,#0284c7,#38bdf8)" },
-  { id: "royal", name: "رويال", dark: false, g: "linear-gradient(135deg,#6d5efc,#06b6d4)" },
-  { id: "ocean", name: "محيط", dark: false, g: "linear-gradient(135deg,#0284c7,#2dd4bf)" },
-  { id: "sunset", name: "غروب", dark: false, g: "linear-gradient(135deg,#f59e0b,#f43f5e)" },
-  { id: "forest", name: "غابة", dark: false, g: "linear-gradient(135deg,#059669,#84cc16)" },
-  { id: "rose", name: "وردي", dark: false, g: "linear-gradient(135deg,#e11d48,#fb7185)" },
-];
-function currentThemeId() {
-  try { return localStorage.getItem("pyerp_theme_preset") || document.documentElement.dataset.theme || ""; }
-  catch (e) { return document.documentElement.dataset.theme || ""; }
-}
-function applyThemePreset(id, silent) {
-  const t = THEMES.find(x => x.id === id) || THEMES.find(x => x.id === "royal");
-  const rootEl = document.documentElement;
-  rootEl.dataset.theme = t.id;
-  rootEl.classList.toggle("dark", !!t.dark);
-  try { localStorage.setItem("pyerp_theme_preset", t.id); } catch (e) {}
-  const btn = document.getElementById("theme-toggle");
-  if (btn) btn.textContent = t.dark ? "☀️" : "🌙";
-  if (!silent) toast("الثيم: " + t.name);
-  return t;
-}
-function closeThemePanel() {
-  const p = document.getElementById("theme-panel");
-  if (p) p.remove();
-}
-function toggleThemePanel() {
-  const old = document.getElementById("theme-panel");
-  if (old) { old.remove(); return; }
-  const anchor = document.getElementById("color-toggle");
-  const r = anchor ? anchor.getBoundingClientRect() : { right: window.innerWidth - 70, bottom: 64 };
-  const panel = el("div", { class: "theme-panel", id: "theme-panel" });
-  panel.style.top = (r.bottom + 10) + "px";
-  panel.style.right = Math.max(8, window.innerWidth - r.right) + "px";
-  panel.style.maxHeight = "calc(100vh - 90px)";
-  panel.style.overflowY = "auto";
-  panel.appendChild(el("h4", {}, "🎨 ثيمات 2050"));
-  panel.appendChild(el("div", { class: "tp-desc" }, "اختر مظهر النظام — يُحفظ تلقائياً على هذا الجهاز"));
-  const grid = el("div", { class: "theme-grid" });
-  const activeId = document.documentElement.dataset.theme || "";
-  THEMES.forEach(t => {
-    const active = activeId === t.id;
-    const opt = el("button", {
-      class: "theme-opt" + (active ? " active" : ""),
-      onclick: (ev) => { ev.stopPropagation(); applyThemePreset(t.id); closeThemePanel(); },
-    }, [
-      el("span", { class: "theme-dot", style: "background:" + t.g }),
-      el("span", {}, t.name + (t.dark ? " 🌙" : " ☀️")),
-      active ? el("span", { class: "theme-check" }, "✓") : null,
-    ]);
-    grid.appendChild(opt);
-  });
-  panel.appendChild(grid);
-  document.body.appendChild(panel);
-  setTimeout(() => {
-    const close = (ev) => {
-      if (!panel.contains(ev.target)) {
-        closeThemePanel();
-        document.removeEventListener("pointerdown", close);
-      }
-    };
-    document.addEventListener("pointerdown", close);
-  }, 0);
-}
-/* 🎨 button (index.html) opens the theme picker; ☀/🌙 flips flagship dark/light. */
-function cycleColor() { toggleThemePanel(); }
+/* Day/night toggle — fixed brand colors (violet/cyan) in both modes. */
 function toggleTheme() {
-  const cur = THEMES.find(x => x.id === currentThemeId());
-  const isDark = document.documentElement.classList.contains("dark") || !!(cur && cur.dark);
-  applyThemePreset(isDark ? "royal" : "cyber");
+  const dark = document.documentElement.classList.toggle("dark");
+  const btn = document.getElementById("theme-toggle");
+  if (btn) btn.textContent = dark ? "☀️" : "🌙";
+  try { localStorage.setItem("pyerp_theme", dark ? "dark" : "light"); } catch (e) {}
 }
-(function initThemePreset() {
+(function initTheme() {
   try {
-    let preset = localStorage.getItem("pyerp_theme_preset");
-    if (!preset) {
-      const legacyDark = localStorage.getItem("pyerp_theme") === "dark";
-      const legacyColor = localStorage.getItem("pyerp_color");
-      if (legacyDark) preset = "nebula";
-      else if (legacyColor) preset = { violet: "royal", blue: "ocean", green: "forest", rose: "rose" }[legacyColor] || "royal";
-      else preset = "cyber"; // brand-new visitor: 2050 default
+    localStorage.removeItem("pyerp_theme_preset");
+    localStorage.removeItem("pyerp_color");
+    if (localStorage.getItem("pyerp_theme") === "dark") {
+      document.documentElement.classList.add("dark");
+      document.addEventListener("DOMContentLoaded", () => {
+        const b = document.getElementById("theme-toggle");
+        if (b) b.textContent = "☀️";
+      });
     }
-    applyThemePreset(preset, true);
   } catch (e) {}
-  document.addEventListener("DOMContentLoaded", () => {
-    const t = THEMES.find(x => x.id === document.documentElement.dataset.theme);
-    const b = document.getElementById("theme-toggle");
-    if (b) b.textContent = (t && t.dark) || document.documentElement.classList.contains("dark") ? "☀️" : "🌙";
-  });
 })();
 
 function el(tag, attrs = {}, children = []) {
@@ -637,10 +565,10 @@ async function showHome() {
       const trend = (ti === 0 && d.deltas && d.deltas.sales != null) ? d.deltas.sales : null;
       const badge = trend == null ? null : el("div", {
         style: "font-size:11.5px;font-weight:800;margin-top:6px;color:" + (trend >= 0 ? "#16a34a" : "#dc2626") }, (trend >= 0 ? "\u25b2 " : "\u25bc ") + Math.abs(trend) + "% مقارنة بالشهر السابق");
-      grid.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow);border-top:3px solid " + col }, [
+      grid.appendChild(el("div", { class: "kpi-tile", style: "border-top:3px solid " + col }, [
         el("div", { style: "display:flex;justify-content:space-between;align-items:center" }, [
           el("div", { style: "font-size:22px" }, ic),
-          el("div", { style: "font-size:19px;font-weight:800;color:" + col }, Number(val || 0).toLocaleString("en-US")),
+          el("div", { class: "kpi-num", style: "font-size:19px;font-weight:800;color:" + col }, Number(val || 0).toLocaleString("en-US")),
         ]),
         el("div", { style: "color:var(--muted);font-size:12.5px;margin-top:8px;font-weight:600" }, label),
         badge,
@@ -654,7 +582,7 @@ async function showHome() {
     ];
     const crow = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-top:14px" });
     counts.forEach(([label, val, ic]) => {
-      crow.appendChild(el("div", { style: "background:var(--bg-soft);border:1px solid var(--border);border-radius:10px;padding:14px;text-align:center" }, [
+      crow.appendChild(el("div", { class: "kpi-mini" }, [
         el("div", { style: "font-size:20px" }, ic),
         el("div", { style: "font-size:22px;font-weight:800;margin-top:4px" }, val),
         el("div", { style: "color:var(--muted);font-size:12px;margin-top:2px" }, label),
@@ -679,7 +607,7 @@ async function showHome() {
     const dots = pts.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="#714b67"/>`).join("");
     const labels = months.map((m, i) => `<text x="${pts[i][0]}" y="${H - 8}" font-size="10" fill="#6b7280" text-anchor="middle">${m.month}</text>`).join("");
     const svg = `<svg width="100%" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="max-height:200px"><path d="${area}" fill="rgba(113,75,103,.12)"/><path d="${line}" fill="none" stroke="#714b67" stroke-width="2.5"/>${dots}${labels}</svg>`;
-    row.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow)" }, [
+    row.appendChild(el("div", { class: "glass-card" }, [
       el("div", { style: "font-weight:700;color:var(--primary-dark);margin-bottom:10px" }, "المبيعات آخر 6 أشهر"),
       el("div", { html: svg }),
     ]));
@@ -689,7 +617,7 @@ async function showHome() {
     const r = 54, circ = 2 * Math.PI * r;
     const sLen = (s / tot) * circ, pLen = (p / tot) * circ;
     const donut = `<svg width="140" height="140" viewBox="0 0 140 140"><circle cx="70" cy="70" r="${r}" fill="none" stroke="#eee" stroke-width="18"/><circle cx="70" cy="70" r="${r}" fill="none" stroke="#714b67" stroke-width="18" stroke-dasharray="${sLen} ${circ - sLen}" transform="rotate(-90 70 70)"/><circle cx="70" cy="70" r="${r}" fill="none" stroke="#d97706" stroke-width="18" stroke-dasharray="${pLen} ${circ - pLen}" stroke-dashoffset="${-sLen}" transform="rotate(-90 70 70)"/><text x="70" y="66" font-size="13" font-weight="700" fill="#1f2937" text-anchor="middle">${tot.toFixed(0)}</text><text x="70" y="84" font-size="9" fill="#6b7280" text-anchor="middle">الإجمالي</text></svg>`;
-    row.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow);text-align:center" }, [
+    row.appendChild(el("div", { class: "glass-card", style: "text-align:center" }, [
       el("div", { style: "font-weight:700;color:var(--primary-dark);margin-bottom:10px" }, "مبيعات / مشتريات"),
       el("div", { html: donut }),
       el("div", { style: "display:flex;justify-content:center;gap:14px;margin-top:10px;font-size:12px" }, [
@@ -700,7 +628,7 @@ async function showHome() {
     wrap.appendChild(row);
 
     // interactive analytics with period comparison
-    const anaCard = el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow);margin-top:18px" });
+    const anaCard = el("div", { class: "glass-card", style: "margin-top:18px" });
     const anaHead = el("div", { style: "display:flex;align-items:center;gap:10px;margin-bottom:12px" }, [
       el("div", { style: "font-weight:700;color:var(--primary-dark)" }, "تحليلات المبيعات (مقارنة بالفترة السابقة)"),
       el("div", { class: "spacer" }),
@@ -713,7 +641,7 @@ async function showHome() {
 
     const brow = el("div", { style: "display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px" });
     const top = d.top_products || [];
-    brow.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow)" }, [
+    brow.appendChild(el("div", { class: "glass-card" }, [
       el("div", { style: "font-weight:700;color:var(--primary-dark);margin-bottom:10px" }, "المنتجات الأكثر مبيعاً"),
       top.length ? el("table", { class: "data" }, [
         el("thead", {}, el("tr", {}, [el("th", {}, "المنتج"), el("th", {}, "الكمية"), el("th", {}, "المبلغ")])),
@@ -732,7 +660,7 @@ async function showHome() {
         showHome();
       } catch (e) { toast(e.message, true); }
     } }, "🛒 إنشاء طلبات الشراء"));
-    brow.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow)" }, [
+    brow.appendChild(el("div", { class: "glass-card" }, [
       lowHead,
       low.length ? el("table", { class: "data" }, [
         el("thead", {}, el("tr", {}, [el("th", {}, "المنتج"), el("th", {}, "الموقع"), el("th", {}, "المتاح"), el("th", {}, "الحد الأدنى")])),
@@ -756,7 +684,7 @@ async function showHome() {
       bars += `<text x="${cx + bw / 2}" y="${CH - 8}" font-size="9" fill="#6b7280" text-anchor="middle">${x.month}</text>`;
     });
     const csvg = `<svg width="100%" viewBox="0 0 ${CW} ${CH}" style="max-height:190px">${bars}</svg>`;
-    row3.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow)" }, [
+    row3.appendChild(el("div", { class: "glass-card" }, [
       el("div", { style: "font-weight:700;color:var(--primary-dark);margin-bottom:10px" }, "\u0627\u0644\u062a\u062f\u0641\u0642 \u0627\u0644\u0646\u0642\u062f\u064a (\u0648\u0627\u0631\u062f / \u0635\u0627\u062f\u0631)"),
       el("div", { html: csvg }),
       el("div", { style: "display:flex;gap:14px;font-size:12px;margin-top:6px" }, [
@@ -765,7 +693,7 @@ async function showHome() {
       ]),
     ]));
     const rc = d.recent || [];
-    row3.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow)" }, [
+    row3.appendChild(el("div", { class: "glass-card" }, [
       el("div", { style: "font-weight:700;color:var(--primary-dark);margin-bottom:10px" }, "\u0622\u062e\u0631 \u0627\u0644\u0646\u0634\u0627\u0637"),
       rc.length ? el("table", { class: "data" }, [
         el("thead", {}, el("tr", {}, [el("th", {}, "\u0627\u0644\u0639\u0645\u0644\u064a\u0629"), el("th", {}, "\u0627\u0644\u0646\u0645\u0648\u0630\u062c"), el("th", {}, "\u0627\u0644\u062a\u0627\u0631\u064a\u062e")])),
@@ -776,7 +704,7 @@ async function showHome() {
 
     const tc = d.top_customers || [];
     if (tc.length) {
-      wrap.appendChild(el("div", { style: "background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;box-shadow:var(--shadow);margin-top:18px" }, [
+      wrap.appendChild(el("div", { class: "glass-card", style: "margin-top:18px" }, [
         el("div", { style: "font-weight:700;color:var(--primary-dark);margin-bottom:10px" }, "\u0623\u0643\u0628\u0631 \u0627\u0644\u0639\u0645\u0644\u0627\u0621"),
         el("table", { class: "data" }, [
           el("thead", {}, el("tr", {}, [el("th", {}, "\u0627\u0644\u0639\u0645\u064a\u0644"), el("th", {}, "\u0627\u0644\u0645\u0628\u0644\u063a")])),

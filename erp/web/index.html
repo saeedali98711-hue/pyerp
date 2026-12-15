@@ -9,25 +9,21 @@
   <title>PyERP v14.0</title>
   <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
   <script>
-    /* Apply the saved theme preset before first paint (no flash). */
+    /* Apply the saved day/night choice before first paint (no flash). */
     (function () {
       try {
-        var p = localStorage.getItem("pyerp_theme_preset");
-        var dark = { cyber: 1, nebula: 1, midnight: 1 };
-        if (!p) {
-          if (localStorage.getItem("pyerp_theme") === "dark") p = "nebula";
-          else {
-            var lc = localStorage.getItem("pyerp_color");
-            p = lc ? ({ violet: "royal", blue: "ocean", green: "forest", rose: "rose" }[lc] || "royal") : "cyber";
-          }
-          localStorage.setItem("pyerp_theme_preset", p);
+        localStorage.removeItem("pyerp_theme_preset");
+        localStorage.removeItem("pyerp_color");
+        if (localStorage.getItem("pyerp_theme") === "dark") {
+          document.documentElement.classList.add("dark");
         }
-        document.documentElement.dataset.theme = p;
-        if (dark[p]) document.documentElement.classList.add("dark");
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/style.css?v=35">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Orbitron:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css?v=36">
   <link rel="manifest" href="/static/manifest.json">
 </head>
 <body>
@@ -40,8 +36,7 @@
       <div class="topbar-apps" id="topbar-apps"></div>
       <div class="topbar-right">
         <button class="tb-btn" id="sidebar-toggle" title="القائمة الجانبية" onclick="toggleSidebar()">☰</button>
-        <button class="tb-btn" id="color-toggle" title="الألوان" onclick="cycleColor()">🎨</button>
-        <button class="tb-btn" id="theme-toggle" title="الوضع الليلي" onclick="toggleTheme()">☀</button>
+        <button class="tb-btn" id="theme-toggle" title="ليل / نهار" onclick="toggleTheme()">🌙</button>
         <span class="ver-chip" id="ver-chip">v14.0</span>
         <span class="user-chip" id="user-chip">admin</span>
       </div>
@@ -63,7 +58,7 @@
   <div id="modal-root"></div>
   <script src="https://unpkg.com/@zxing/library@0.20.1/umd/index.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-  <script src="/static/app.js?v=93"></script>
+  <script src="/static/app.js?v=94"></script>
   <script>
     setTimeout(function () {
       var sp = document.getElementById("splash");
