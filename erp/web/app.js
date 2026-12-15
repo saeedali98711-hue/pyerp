@@ -4274,12 +4274,31 @@ function showLogin() {
   const wrap = el("div", { class: "login-wrap" });
   const card = el("div", { class: "login-card" }, [
     el("div", { class: "login-logo" }, "P"),
+    el("div", { class: "login-brand" }, "PyERP"),
+    el("div", { class: "login-tag" }, "نظام إدارة أعمالك المتكامل"),
     el("h2", {}, "تسجيل الدخول"),
   ]);
-  const user = el("input", { type: "text", placeholder: "اسم المستخدم" });
-  const pass = el("input", { type: "password", placeholder: "كلمة المرور" });
+  const SVG_USER = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>';
+  const SVG_LOCK = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  const SVG_SHIELD = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+  const userField = el("div", { class: "login-field" }, [
+    el("span", { class: "login-ico", html: SVG_USER }),
+    el("input", { type: "text", placeholder: "اسم المستخدم", autocomplete: "username" }),
+  ]);
+  const passField = el("div", { class: "login-field" }, [
+    el("span", { class: "login-ico", html: SVG_LOCK }),
+    el("input", { type: "password", placeholder: "كلمة المرور", autocomplete: "current-password" }),
+  ]);
+  const user = userField.querySelector("input");
+  const pass = passField.querySelector("input");
   const err = el("div", { class: "login-err" });
   const btn = el("button", { class: "btn primary login-btn" }, "دخول");
+  const meta = el("div", { class: "login-meta" }, [
+    el("span", { html: SVG_SHIELD }),
+    el("span", {}, "اتصال آمن"),
+    el("span", { class: "login-dot" }),
+    el("span", {}, "PyERP v14.0"),
+  ]);
   async function submit() {
     err.textContent = "";
     try {
@@ -4291,11 +4310,16 @@ function showLogin() {
         else localStorage.removeItem("pyerp_branch");
       } catch (e) {}
       location.reload();
-    } catch (e) { err.textContent = e.message; }
+    } catch (e) {
+      err.textContent = e.message;
+      card.classList.remove("shake");
+      void card.offsetWidth;
+      card.classList.add("shake");
+    }
   }
   btn.onclick = submit;
   pass.onkeydown = (e) => { if (e.key === "Enter") submit(); };
-  card.appendChild(user); card.appendChild(pass); card.appendChild(err); card.appendChild(btn);
+  card.appendChild(userField); card.appendChild(passField); card.appendChild(err); card.appendChild(btn); card.appendChild(meta);
   wrap.appendChild(card); root.appendChild(wrap);
 }
 
