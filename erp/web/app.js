@@ -264,6 +264,7 @@ function toggleTheme() {
   const dark = document.documentElement.classList.toggle("dark");
   const btn = document.getElementById("theme-toggle");
   if (btn) btn.innerHTML = dark ? SUN_ICON : MOON_ICON;
+  applyCurrentBrandPalette();
   try { localStorage.setItem("pyerp_theme", dark ? "dark" : "light"); } catch (e) {}
 }
 (function initTheme() {
@@ -355,30 +356,92 @@ function currentBrand() {
   } catch (e) {}
   return { p: BRAND_DEFAULT.p, a: BRAND_DEFAULT.a };
 }
+function _hsla(h, s, l, a) {
+  h = Math.round(((h % 360) + 360) % 360);
+  s = Math.round(Math.max(0, Math.min(100, s)));
+  l = Math.round(Math.max(0, Math.min(100, l)));
+  return a === undefined ? `hsl(${h},${s}%,${l}%)` : `hsla(${h},${s}%,${l}%,${a})`;
+}
+/* Mature full palette from one hue: low-saturation tints for surfaces,
+   the chosen hue kept pure only for accents/actions. No fixed color. */
+function _paletteFor(hex, darkMode) {
+  const c = _hexToHsl(hex), h = c.h, s = c.s;
+  if (!darkMode) {
+    return {
+      "--bg": _hsla(h, s * 0.18 + 5, 96),
+      "--bg-soft": _hsla(h, s * 0.22 + 6, 93),
+      "--card": _hsla(h, s * 0.15 + 4, 99, .85),
+      "--border": _hsla(h, s * 0.2 + 6, 88),
+      "--text": _hsla(h, s * 0.18 + 6, 13),
+      "--muted": _hsla(h, s * 0.14 + 5, 44),
+      "--hover": _hsla(h, s * 0.28 + 8, 95),
+      "--chrome": _hsla(h, s * 0.3 + 10, 11, .94),
+      "--shadow-sm": `0 1px 2px ${_hsla(h, 30, 35, .06)}`,
+      "--shadow": `0 1px 3px ${_hsla(h, 30, 35, .07)}, 0 12px 32px ${_hsla(h, 32, 38, .1)}`,
+      "--shadow-lg": `0 2px 6px ${_hsla(h, 30, 35, .08)}, 0 24px 64px ${_hsla(h, 35, 40, .16)}`,
+    };
+  }
+  return {
+    "--bg": _hsla(h, s * 0.26 + 8, 7),
+    "--bg-soft": _hsla(h, s * 0.24 + 8, 10),
+    "--card": _hsla(h, s * 0.22 + 7, 15, .78),
+    "--border": _hsla(h, s * 0.3 + 10, 72, .14),
+    "--text": _hsla(h, s * 0.2 + 7, 94),
+    "--muted": _hsla(h, s * 0.16 + 6, 68),
+    "--hover": _hsla(h, s * 0.26 + 9, 16),
+    "--chrome": _hsla(h, s * 0.28 + 9, 9, .9),
+    "--shadow-sm": "0 1px 2px rgba(0,0,0,.4)",
+    "--shadow": "0 12px 32px rgba(0,0,0,.35)",
+    "--shadow-lg": "0 24px 64px rgba(0,0,0,.5)",
+  };
+}
+const BRAND_VARS = ["--primary", "--primary-dark", "--accent", "--bg", "--bg-soft", "--card",
+  "--border", "--text", "--muted", "--hover", "--chrome", "--shadow-sm", "--shadow", "--shadow-lg"];
+function _storedBrand() {
+  try {
+    const b = JSON.parse(localStorage.getItem("pyerp_brand") || "null");
+    return (b && b.p && b.a) ? b : null;
+  } catch (e) { return null; }
+}
+function _applyBrandVars(brand) {
+  const darkMode = document.documentElement.classList.contains("dark");
+  let pal = brand[darkMode ? "dark" : "light"];
+  if (!pal) { // legacy save (color only): derive + store full palettes now
+    brand.light = _paletteFor(brand.p, false);
+    brand.dark = _paletteFor(brand.p, true);
+    pal = brand[darkMode ? "dark" : "light"];
+    try { localStorage.setItem("pyerp_brand", JSON.stringify(brand)); } catch (e) {}
+  }
+  const st = document.documentElement.style;
+  st.setProperty("--primary", brand.p);
+  st.setProperty("--primary-dark", brand.d || _shiftLight(brand.p, -14));
+  st.setProperty("--accent", brand.a);
+  for (const k in pal) st.setProperty(k, pal[k]);
+}
+function applyCurrentBrandPalette() {
+  const b = _storedBrand();
+  if (b) _applyBrandVars(b);
+}
 function applyBrandColor(p, a, silent) {
   p = String(p || BRAND_DEFAULT.p).toLowerCase();
   a = String(a || BRAND_DEFAULT.a).toLowerCase();
-  const d = _shiftLight(p, -14);
-  const rootEl = document.documentElement;
-  rootEl.style.setProperty("--primary", p);
-  rootEl.style.setProperty("--primary-dark", d);
-  rootEl.style.setProperty("--accent", a);
-  try { localStorage.setItem("pyerp_brand", JSON.stringify({ p: p, a: a, d: d })); } catch (e) {}
+  const brand = { p: p, a: a, d: _shiftLight(p, -14), light: _paletteFor(p, false), dark: _paletteFor(p, true) };
+  try { localStorage.setItem("pyerp_brand", JSON.stringify(brand)); } catch (e) {}
+  _applyBrandVars(brand);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = p;
-  if (!silent) toast("تم تغيير لون النظام 🎨");
+  if (!silent) toast("تم تغيير لون النظام");
 }
 function resetBrandColor() {
   try { localStorage.removeItem("pyerp_brand"); } catch (e) {}
   const st = document.documentElement.style;
-  st.removeProperty("--primary");
-  st.removeProperty("--primary-dark");
-  st.removeProperty("--accent");
+  BRAND_VARS.forEach(k => st.removeProperty(k));
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = BRAND_DEFAULT.p;
   closeColorPanel();
   toast("رجع اللون الافتراضي");
 }
+applyCurrentBrandPalette();
 function closeColorPanel() {
   const p = document.getElementById("color-panel");
   if (p) p.remove();
@@ -392,8 +455,8 @@ function toggleColorPanel() {
   const panel = el("div", { class: "color-panel", id: "color-panel" });
   panel.style.top = (r.bottom + 10) + "px";
   panel.style.right = Math.max(8, window.innerWidth - r.right) + "px";
-  panel.appendChild(el("h4", {}, "🎨 لون النظام"));
-  panel.appendChild(el("div", { class: "cp-desc" }, "اختر أي لون — يطبّق فوراً على النظام كله ويُحفظ على هذا الجهاز. الليل/النهار من زر 🌙 لوحده."));
+  panel.appendChild(el("h4", {}, "لون النظام"));
+  panel.appendChild(el("div", { class: "cp-desc" }, "اختر أي لون — بتتلوّن بيه الخلفية والبطاقات والقوائم والشريط العلوي كله بتناغم هادئ، ويُحفظ على هذا الجهاز. الليل/النهار من زر القمر لوحده."));
   const grid = el("div", { class: "color-grid" });
   BRAND_PRESETS.forEach(b => {
     const active = cur.p.toLowerCase() === b.p.toLowerCase();
@@ -417,7 +480,7 @@ function toggleColorPanel() {
           closeColorPanel();
         },
       }),
-      el("span", {}, "🌈 أي لون آخر"),
+      el("span", {}, "أي لون آخر"),
     ]),
     el("button", { class: "btn sm", onclick: () => resetBrandColor() }, "الافتراضي"),
   ]);
