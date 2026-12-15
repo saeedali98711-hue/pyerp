@@ -3608,11 +3608,13 @@ const CUSTOM_METHODS = {
 };
 const PRINTABLE = { "sale.order":1, "account.move":1, "purchase.order":1, "stock.picking":1, "stock.inventory":1, "pos.order":1 };
 function printDoc(model, id) {
-  window.open("/print/" + model + "/" + id + "?autoprint=1", "_blank");
+  const tok = (AUTH_TOKEN || localStorage.getItem("pyerp_token") || "");
+  window.open("/print/" + model + "/" + id + "?autoprint=1&token=" + encodeURIComponent(tok), "_blank");
 }
 
 function previewPdf(model, id) {
-  const src = "/pdf?model=" + encodeURIComponent(model) + "&id=" + id + "&preview=1";
+  const tok = (AUTH_TOKEN || localStorage.getItem("pyerp_token") || "");
+  const src = "/pdf?model=" + encodeURIComponent(model) + "&id=" + id + "&preview=1&token=" + encodeURIComponent(tok);
   const dlg = el("div", { class: "modal-overlay" });
   const box = el("div", { class: "modal-box", style: "max-width:900px;width:94vw" });
   dlg.appendChild(box);

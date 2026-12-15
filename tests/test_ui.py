@@ -72,7 +72,13 @@ class UITest(unittest.TestCase):
 
     def test_pdf_route(self):
         partner = registry.get("res.partner").create({"name": "UI PDF"})
-        code, headers, body = call("GET", "/pdf", "model=res.partner&id=%d" % partner)
+        # /pdf is authenticated: no token -> 401, session token -> PDF.
+        code, _, _ = call("GET", "/pdf", "model=res.partner&id=%d" % partner)
+        self.assertEqual(code, 401)
+        _, res = rpc("", "login", [{"login": "admin", "password": "Admin@12345"}])
+        tok = res["result"]["token"]
+        code, headers, body = call(
+            "GET", "/pdf", "model=res.partner&id=%d&token=%s" % (partner, tok))
         self.assertEqual(code, 200)
         self.assertEqual(headers["Content-Type"], "application/pdf")
         self.assertTrue(body.startswith(b"%PDF"))

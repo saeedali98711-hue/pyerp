@@ -188,6 +188,125 @@ def _session_branch(session):
 
 _BRANCH_EXEMPT = {"res.users"}
 
+# Line/detail models that carry no branch_id themselves: their visibility
+# follows the branch of the parent document (order / picking / move ...).
+_PARENT_BRANCH = {
+    "sale.order.line": ("sale.order", "order_id"),
+    "purchase.order.line": ("purchase.order", "order_id"),
+    "pos.order.line": ("pos.order", "order_id"),
+    "pos.payment": ("pos.order", "order_id"),
+    "account.move.line": ("account.move", "move_id"),
+    "account.payment.allocation": ("account.move", "move_id"),
+    "account.bank.statement.line": ("account.move", "move_id"),
+    "stock.requisition.line": ("stock.requisition", "requisition_id"),
+    "stock.inventory.line": ("stock.inventory", "inventory_id"),
+}
+
+
+def _branch_loc_ids(br):
+    Wh = registry.get("stock.warehouse")
+    Loc = registry.get("stock.location")
+    if Wh is None or Loc is None or not br:
+        return []
+    whs = Wh.search([("branch_id", "=", br)])
+    if not whs:
+        return []
+    return Loc.search([("warehouse_id", "in", whs)])
+
+
+def _parent_branch_ids(parent_model, br):
+    P = registry.get(parent_model)
+    if P is None or not br:
+        return []
+    return P.search([("branch_id", "=", br)])
+
+
+def _allowed_picking_ids(br):
+    Pk = registry.get("stock.picking")
+    if Pk is None or not br:
+        return set()
+    out = set(Pk.search([("branch_id", "=", br)]))
+    locs = _branch_loc_ids(br)
+    if locs:
+        out |= set(Pk.search([("location_dest_id", "in", locs)]))
+        out |= set(Pk.search([("location_id", "in", locs)]))
+    return out
+
+
+def _branch_scope_ids(model, br):
+    """Ids of `model` records visible to branch `br`, or None if the model
+    is global (no branch dimension)."""
+    cls = registry.get(model)
+    if cls is None or not br or model in _BRANCH_EXEMPT:
+        return None
+    if "branch_id" in cls._fields:
+        return set(cls.search([("branch_id", "=", br)]))
+    if model in _PARENT_BRANCH:
+        pm, fk = _PARENT_BRANCH[model]
+        pids = _parent_branch_ids(pm, br)
+        if not pids:
+            return set()
+        return set(cls.search([(fk, "in", pids)]))
+    if model in ("stock.quant", "stock.inventory"):
+        locs = _branch_loc_ids(br)
+        if not locs:
+            return set()
+        return set(cls.search([("location_id", "in", locs)]))
+    if model == "stock.move":
+        pids = _allowed_picking_ids(br)
+        out = set(cls.search([("picking_id", "in", list(pids))])) if pids else set()
+        locs = _branch_loc_ids(br)
+        if locs:
+            out |= set(cls.search([("location_dest_id", "in", locs)]))
+            out |= set(cls.search([("location_id", "in", locs)]))
+        return out
+    return None
+
+
+def _validate_vals_scope(model, vals, br):
+    """Reject create/write values that attach a record to another branch."""
+    if model in _PARENT_BRANCH:
+        pm, fk = _PARENT_BRANCH[model]
+        v = (vals or {}).get(fk)
+        if v:
+            try:
+                vi = int(v)
+            except (TypeError, ValueError):
+                raise ApiError("مرجع السطر غير صالح", 403)
+            if vi not in _parent_branch_ids(pm, br):
+                raise ApiError("لا يمكن ربط السطر بطلب يخص فرعاً آخر", 403)
+    elif model in ("stock.quant", "stock.inventory"):
+        v = (vals or {}).get("location_id")
+        if v and int(v) not in _branch_loc_ids(br):
+            raise ApiError("لا يمكن استخدام مخزن فرع آخر", 403)
+    elif model == "stock.move":
+        pv = (vals or {}).get("picking_id")
+        if pv:
+            if int(pv) not in _allowed_picking_ids(br):
+                raise ApiError("لا يمكن إضافة حركة لإذن نقل فرع آخر", 403)
+        else:
+            locs = _branch_loc_ids(br)
+            src = (vals or {}).get("location_id")
+            dst = (vals or {}).get("location_dest_id")
+            if src and dst and int(src) not in locs and int(dst) not in locs:
+                raise ApiError("لا يمكن إنشاء حركة مخزون خارج فرعك", 403)
+
+
+def _assert_branch_record(model, res_id, session):
+    if not session or _is_admin(session) or not model or res_id in (None, ""):
+        return
+    br = _session_branch(session)
+    if not br:
+        return
+    allowed = _branch_scope_ids(model, br)
+    if allowed is not None:
+        try:
+            rid = int(res_id)
+        except (TypeError, ValueError):
+            raise ApiError("سجل غير صالح", 400)
+        if rid not in allowed:
+            raise ApiError("لا تملك صلاحية على سجل فرع آخر", 403)
+
 
 def _scope_domain(model, domain, session):
     cls = registry.get(model)
@@ -204,6 +323,16 @@ def _scope_domain(model, domain, session):
         br = _session_branch(session)
         if br:
             out.append(("branch_id", "=", br))
+    elif model not in _BRANCH_EXEMPT and not _is_admin(session):
+        br = _session_branch(session)
+        if br:
+            if model in _PARENT_BRANCH:
+                pm, fk = _PARENT_BRANCH[model]
+                out.append((fk, "in", _parent_branch_ids(pm, br)))
+            elif model in ("stock.quant", "stock.inventory"):
+                out.append(("location_id", "in", _branch_loc_ids(br)))
+            elif model == "stock.move":
+                out.append(("id", "in", list(_branch_scope_ids(model, br) or set())))
     return out
 
 
@@ -301,12 +430,12 @@ def _restrict_ids(model, ids, session):
             and "company_id" in cls._fields and model not in _COMPANY_EXEMPT:
         allowed = set(cls.search(_scope_domain(model, [], session)))
         out = [i for i in out if i in allowed]
-    if not _is_admin(session) and cls is not None \
-            and "branch_id" in cls._fields and model not in _BRANCH_EXEMPT:
+    if not _is_admin(session) and cls is not None:
         br = _session_branch(session)
         if br:
-            allowed_branch = set(cls.search([("branch_id", "=", br)]))
-            out = [i for i in out if i in allowed_branch]
+            allowed_branch = _branch_scope_ids(model, br)
+            if allowed_branch is not None:
+                out = [i for i in out if i in allowed_branch]
     allowed = _allowed_ids(model, [], session)
     if allowed is not None:
         out = [i for i in out if i in allowed]
@@ -333,15 +462,19 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
 
     if method == "create":
         vals = _deny_fields(session, model, dict(args[0]))
-        if "company_id" in cls._fields and "company_id" not in vals \
-                and not _is_admin(session):
-            comp = _session_company(session)
-            if comp:
-                vals["company_id"] = comp
-        if "branch_id" in cls._fields and not vals.get("branch_id"):
+        if not _is_admin(session):
+            if "company_id" in cls._fields and model not in _COMPANY_EXEMPT:
+                comp = _session_company(session)
+                if comp:
+                    vals["company_id"] = comp
             br = _session_branch(session)
             if br:
-                vals["branch_id"] = br
+                # Force the session branch: a branch user must never be able
+                # to create records (orders, pickings, invoices...) for
+                # another branch by passing branch_id explicitly.
+                if "branch_id" in cls._fields and model not in _BRANCH_EXEMPT:
+                    vals["branch_id"] = br
+                _validate_vals_scope(model, vals, br)
         if "user_id" in cls._fields and not vals.get("user_id") and session:
             vals["user_id"] = session.get("user_id")
         new_id = cls.create(vals)
@@ -379,6 +512,14 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
             ids = [ids]
         ids = _restrict_ids(model, ids, session)
         vals = _deny_fields(session, model, dict(args[1]))
+        if not _is_admin(session):
+            # A branch user must never move a record to another branch
+            # (or out of its company) by writing branch_id/company_id.
+            vals.pop("branch_id", None)
+            vals.pop("company_id", None)
+            _br = _session_branch(session)
+            if _br:
+                _validate_vals_scope(model, vals, _br)
         ok = cls.write(ids, vals)
         _FIELDS_CACHE.pop(model, None)
         _audit(session, "write", model, ids, vals)
@@ -454,6 +595,27 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
     elif _is_branch_session and model == "stock.requisition" and \
             method in ("action_fulfill", "action_create_production", "action_create_delivery"):
         raise ApiError("تجهيز وإنتاج توريدات الفروع من المخزن الرئيسي والإنتاج — الفرع يرسل الطلب فقط ثم يستلم الوارد بالمسح", 403)
+    # --- generic branch isolation for record actions + report scoping ---
+    _REPORT_SCOPED = ("home", "analytics", "by_branch", "dashboard", "aging",
+                      "aging_payables", "trial_balance", "profit_loss",
+                      "balance_sheet", "general_ledger", "cash_flow")
+    if model == "account.report" and method in _REPORT_SCOPED:
+        if session and not _is_admin(session) and _sess_branch:
+            kwargs = dict(kwargs)
+            kwargs["branch_id"] = _sess_branch
+    elif session and not _is_admin(session) and _sess_branch and args and \
+            (method.startswith("action_") or method in ("recompute", "cash_moves")):
+        _allowed = _branch_scope_ids(model, _sess_branch)
+        if _allowed is not None:
+            _first = args[0]
+            _cand = list(_first) if isinstance(_first, (list, tuple)) else [_first]
+            for _x in _cand:
+                try:
+                    _xi = int(_x)
+                except (TypeError, ValueError):
+                    break
+                if _xi not in _allowed:
+                    raise ApiError("لا تملك صلاحية تنفيذ عمليات على سجل يخص فرعاً آخر", 403)
     fn = getattr(cls, method, None)
     if fn is None or method.startswith("_"):
         raise ApiError(f"Method {method} not found on {model}", 404)
@@ -532,13 +694,15 @@ def dispatch(payload):
             if not _can(session, params.get("model"), "create"):
                 raise ApiError("لا تملك صلاحية الاستيراد على هذا النموذج", 403)
             with db.transaction():
-                result = _import_csv(params.get("model"), params.get("csv", ""))
+                result = _import_csv(params.get("model"), params.get("csv", ""), session)
             _audit(session, "import", params.get("model"), None)
         elif method == "ping":
             result = {"status": "ok"}
         elif method == "metrics":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            if not _is_admin(session):
+                raise ApiError("Not allowed", 403)
             result = _metrics()
         elif method == "read_group":
             if session is None:
@@ -572,17 +736,20 @@ def dispatch(payload):
         elif method == "chatter_post":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            _assert_branch_record(params.get("model"), params.get("res_id"), session)
             result = _chatter_post(params.get("model"), params.get("res_id"),
                                    params.get("body"), params.get("message_type"),
                                    params.get("parent_id"), session)
         elif method == "chatter_fetch":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            _assert_branch_record(params.get("model"), params.get("res_id"), session)
             result = _chatter_fetch(params.get("model"), params.get("res_id"),
                                     params.get("limit", 50))
         elif method == "activity_create":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            _assert_branch_record(params.get("model"), params.get("res_id"), session)
             result = _activity_create(params.get("model"), params.get("res_id"),
                                       params.get("activity_type"), params.get("summary"),
                                       params.get("note"), params.get("date_deadline"),
@@ -590,6 +757,7 @@ def dispatch(payload):
         elif method == "activity_fetch":
             if session is None:
                 raise ApiError("Authentication required", 401)
+            _assert_branch_record(params.get("model"), params.get("res_id"), session)
             result = _activity_fetch(params.get("model"), params.get("res_id"))
         elif method == "activity_done":
             if session is None:
@@ -641,8 +809,10 @@ def dispatch(payload):
                 raise ApiError("Authentication required", 401)
             if not _can(session, params.get("model"), "read"):
                 raise ApiError("لا تملك صلاحية القراءة على هذا النموذج", 403)
+            _cm = registry.get(params.get("model"))
+            _cids = _cm.search(_scope_domain(params.get("model"), [], session)) if _cm else []
             result = registry.get("report.consolidated").compute(
-                params.get("model"), params.get("field", "amount_total"))
+                params.get("model"), params.get("field", "amount_total"), ids=_cids)
         elif method in ("export_csv", "export_xlsx"):
             if session is None:
                 raise ApiError("Authentication required", 401)
@@ -902,6 +1072,16 @@ def _activity_done(activity_id, session):
     Act = registry.get("mail.activity")
     if not Act:
         raise ApiError("Activities not available", 500)
+    rec = Act.read([int(activity_id)], load=False)
+    if rec and not _is_admin(session) and rec[0].get("user_id") != session.get("user_id"):
+        _br = _session_branch(session)
+        _allowed = _branch_scope_ids(rec[0].get("model"), _br) if _br else None
+        try:
+            _rid = int(rec[0].get("res_id") or -1)
+        except (TypeError, ValueError):
+            _rid = -1
+        if _allowed is None or _rid not in _allowed:
+            raise ApiError("لا تملك صلاحية إغلاق نشاط مستخدم آخر", 403)
     Act.write([int(activity_id)], {"state": "done"})
     return True
 
@@ -941,7 +1121,13 @@ def _report_render(report_name: str, ids: list, session):
         raise ApiError(f"Model not found: {model_name}", 404)
     
     from .printing import _resolve_lines
-    
+
+    if not _is_admin(session) and not _can(session, model_name, "read"):
+        raise ApiError("لا تملك صلاحية قراءة هذا النموذج", 403)
+    ids = _restrict_ids(model_name, ids or [], session)
+    if not ids:
+        raise ApiError("لا توجد سجلات متاحة لفرعك في هذا التقرير", 403)
+
     # Read records with display fields (default load=True)
     records = ModelClass.read(ids)
     # Resolve line IDs so QWeb templates ($doc.order_line etc.) render complete rows
@@ -1274,7 +1460,7 @@ def _login_result(user):
                                    "branch_id": user.get("branch_id")}}
 
 
-def _import_csv(model, csv_text):
+def _import_csv(model, csv_text, session=None):
     """Import rows from CSV text (first line = field names)."""
     import csv as _csv
     import io
@@ -1306,6 +1492,16 @@ def _import_csv(model, csv_text):
             else:
                 vals[k] = v
         try:
+            if session and not _is_admin(session):
+                _br = _session_branch(session)
+                if _br:
+                    if "branch_id" in cls._fields and model not in _BRANCH_EXEMPT:
+                        vals["branch_id"] = _br
+                    _validate_vals_scope(model, vals, _br)
+                if "company_id" in cls._fields and model not in _COMPANY_EXEMPT:
+                    _comp = _session_company(session)
+                    if _comp:
+                        vals["company_id"] = _comp
             cls.create(vals)
             created += 1
         except Exception as e:

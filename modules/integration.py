@@ -188,15 +188,20 @@ class ConsolidatedReport(BaseModel):
     _auto = False
 
     @classmethod
-    def compute(cls, model, field="amount_total", group_field=None):
+    def compute(cls, model, field="amount_total", group_field=None, ids=None):
         from erp.orm import registry
         M = registry.get(model)
-        rows = M.read(M.search([]), load=False)
+        rows = M.read(ids if ids is not None else M.search([]), load=False)
         total = sum((r.get(field) or 0) for r in rows)
         by_company = {}
+        by_branch = {}
         for r in rows:
             cid = r.get("company_id")
             by_company[cid] = by_company.get(cid, 0) + (r.get(field) or 0)
-        return {"total": round(total, 2), "count": len(rows), "by_company": by_company}
+            if "branch_id" in M._fields:
+                bid = r.get("branch_id")
+                by_branch[bid] = by_branch.get(bid, 0) + (r.get(field) or 0)
+        return {"total": round(total, 2), "count": len(rows),
+                "by_company": by_company, "by_branch": by_branch}
 
 

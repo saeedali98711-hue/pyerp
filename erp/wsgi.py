@@ -54,14 +54,25 @@ def _serve_file(start_response, rel):
     return _respond(start_response, 200, data, ctype)
 
 
-def _serve_print(start_response, rest):
+def _serve_print(start_response, rest, query=""):
+    from urllib.parse import parse_qs
     from . import printing
     parts = rest.split("/")
     if len(parts) != 2:
         return _respond(start_response, 404, "not found", "text/plain")
     model, oid = parts
     try:
-        html_page = printing.render(model, int(oid))
+        oid_i = int(oid)
+    except ValueError:
+        return _respond(start_response, 400, "invalid id", "text/plain")
+    _token = (parse_qs(query or "").get("token") or [""])[0]
+    _session = api._session_user(_token) if _token else None
+    if _session is None:
+        return _respond(start_response, 401, "Authentication required", "text/plain")
+    if oid_i not in api._restrict_ids(model, [oid_i], _session):
+        return _respond(start_response, 403, "لا تملك صلاحية على هذا السجل", "text/plain")
+    try:
+        html_page = printing.render(model, oid_i)
         return _respond(start_response, 200, html_page, "text/html; charset=utf-8")
     except Exception as e:
         return _respond(start_response, 500,
@@ -79,6 +90,13 @@ def _serve_pdf(start_response, query):
         oid = int((q.get("id") or ["0"])[0])
     except ValueError:
         oid = 0
+    _token = (q.get("token") or [""])[0]
+    _session = api._session_user(_token) if _token else None
+    if _session is None:
+        return _respond(start_response, 401, api.dumps({"error": "Authentication required"}))
+    if oid not in api._restrict_ids(model, [oid], _session):
+        return _respond(start_response, 403,
+                        api.dumps({"error": "لا تملك صلاحية على هذا السجل"}))
     try:
         values = printing._prepare_context(model, oid)
         values["doc_model"] = model
@@ -139,7 +157,8 @@ def application(environ, start_response):
         if path == "/pdf" or path.startswith("/pdf/"):
             return _serve_pdf(start_response, environ.get("QUERY_STRING", ""))
         if path.startswith("/print/"):
-            return _serve_print(start_response, path[len("/print/"):])
+            return _serve_print(start_response, path[len("/print/"):],
+                                environ.get("QUERY_STRING", ""))
         if path.startswith("/api/v1/"):
             return _serve_api_v1(start_response, path[len("/api/v1/"):],
                                  environ.get("QUERY_STRING", ""))

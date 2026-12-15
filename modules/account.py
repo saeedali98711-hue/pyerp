@@ -5,7 +5,7 @@ import time
 from erp.orm import BaseModel, registry
 from erp import fields as f
 
-_HOME_CACHE = {"data": None, "exp": 0}
+_HOME_CACHE = {}
 _ANALYTICS_CACHE = {}
 
 
@@ -887,23 +887,28 @@ class AccountReport(BaseModel):
         return cache[move_id]
 
     @classmethod
-    def _balance(cls, account_id):
+    def _balance(cls, account_id, branch_id=None):
         deb = cred = 0.0
         cache = {}
         for lid in registry.get("account.move.line").search([("account_id", "=", account_id)]):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
             if not cls._move_posted(ln.get("move_id"), cache):
                 continue
+            if branch_id:
+                mv = registry.get("account.move").read(ln.get("move_id"), load=False) \
+                    if ln.get("move_id") else []
+                if not mv or mv[0].get("branch_id") != branch_id:
+                    continue
             deb += ln["debit"] or 0
             cred += ln["credit"] or 0
         return deb, cred
 
     @classmethod
-    def trial_balance(cls):
+    def trial_balance(cls, branch_id=None):
         out = []
         for aid in registry.get("account.account").search([], order="code"):
             acc = registry.get("account.account").read(aid, load=False)[0]
-            deb, cred = cls._balance(aid)
+            deb, cred = cls._balance(aid, branch_id)
             if deb == 0 and cred == 0:
                 continue
             out.append({"code": acc["code"], "account": acc["name"],
@@ -912,13 +917,13 @@ class AccountReport(BaseModel):
         return out
 
     @classmethod
-    def profit_loss(cls):
+    def profit_loss(cls, branch_id=None):
         out = []
         inc = exp = 0.0
         for aid in registry.get("account.account").search(
                 [("user_type", "in", ["income", "expense"])], order="code"):
             acc = registry.get("account.account").read(aid, load=False)[0]
-            deb, cred = cls._balance(aid)
+            deb, cred = cls._balance(aid, branch_id)
             net = cred - deb  # income positive, expense negative
             if acc["user_type"] == "expense":
                 net = deb - cred
@@ -933,12 +938,12 @@ class AccountReport(BaseModel):
         return out
 
     @classmethod
-    def balance_sheet(cls):
+    def balance_sheet(cls, branch_id=None):
         out = []
         assets = liab = equity = 0.0
         for aid in registry.get("account.account").search([], order="code"):
             acc = registry.get("account.account").read(aid, load=False)[0]
-            deb, cred = cls._balance(aid)
+            deb, cred = cls._balance(aid, branch_id)
             ut = acc["user_type"]
             if ut == "asset":
                 net = deb - cred; assets += net
@@ -957,7 +962,7 @@ class AccountReport(BaseModel):
         return out
 
     @classmethod
-    def general_ledger(cls, account_id=None):
+    def general_ledger(cls, account_id=None, branch_id=None):
         """Detailed general ledger with running balance."""
         domain = []
         if account_id:
@@ -969,6 +974,11 @@ class AccountReport(BaseModel):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
             if not cls._move_posted(ln.get("move_id"), cache):
                 continue
+            if branch_id:
+                _mvb = registry.get("account.move").read(ln.get("move_id"), load=False) \
+                    if ln.get("move_id") else []
+                if not _mvb or _mvb[0].get("branch_id") != branch_id:
+                    continue
             acc = registry.get("account.account").read(ln["account_id"], load=False)[0]
             partner = ""
             if ln["partner_id"]:
@@ -986,7 +996,7 @@ class AccountReport(BaseModel):
         return out
 
     @classmethod
-    def cash_flow(cls):
+    def cash_flow(cls, branch_id=None):
         """Cash flow: net movement of cash/bank accounts."""
         out = []
         total = 0.0
@@ -996,7 +1006,7 @@ class AccountReport(BaseModel):
                 [("code", "in", ["1000", "1010", "1020"])])
         for aid in aids:
             acc = registry.get("account.account").read(aid, load=False)[0]
-            deb, cred = cls._balance(aid)
+            deb, cred = cls._balance(aid, branch_id)
             net = deb - cred
             total += net
             if net:
@@ -1008,23 +1018,41 @@ class AccountReport(BaseModel):
         return out
 
     @classmethod
-    def home(cls):
-        """Cross-module KPIs for the home dashboard (cached 60s)."""
+    def home(cls, branch_id=None):
+        """Cross-module KPIs for the home dashboard (cached 60s, per branch)."""
         now = time.time()
-        if _HOME_CACHE["data"] is not None and _HOME_CACHE["exp"] > now:
-            return _HOME_CACHE["data"]
-        result = cls._home_compute()
-        _HOME_CACHE["data"] = result
-        _HOME_CACHE["exp"] = now + 60
+        _k = branch_id or 0
+        ent = _HOME_CACHE.get(_k)
+        if ent and ent[0] > now:
+            return ent[1]
+        result = cls._home_compute(branch_id=branch_id)
+        _HOME_CACHE[_k] = (now + 60, result)
         return result
 
     @classmethod
-    def _home_compute(cls):
+    def _home_compute(cls, branch_id=None):
+        def _bd(model, dom):
+            if branch_id and model in ("sale.order", "purchase.order", "stock.picking",
+                                       "mrp.production", "pos.order"):
+                return list(dom) + [("branch_id", "=", branch_id)]
+            return list(dom)
+
+        _blocs = set()
+        if branch_id:
+            _whs = registry.get("stock.warehouse").search([("branch_id", "=", branch_id)])
+            if _whs:
+                _blocs = set(registry.get("stock.location").search(
+                    [("warehouse_id", "in", _whs)]))
+
+        def _rule_here(r):
+            if not branch_id:
+                return True
+            return bool(r.get("location_id")) and r.get("location_id") in _blocs
         def acc_bal(field, code):
             aid = company_account_id(None, field, code)
             if not aid:
                 return 0.0
-            d, c = cls._balance(aid)
+            d, c = cls._balance(aid, branch_id)
             return round(d - c, 2)
 
         def cash_bal():
@@ -1032,19 +1060,30 @@ class AccountReport(BaseModel):
             if aids:
                 total = 0.0
                 for aid in aids:
-                    d, c = cls._balance(aid)
+                    d, c = cls._balance(aid, branch_id)
                     total += d - c
                 return round(total, 2)
             return acc_bal(None, "1000")
         sales = sum(
             (_read_one("sale.order", o, load=False).get("amount_total") or 0)
-            for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]))
+            for o in registry.get("sale.order").search(_bd("sale.order", [("state", "in", ["sale", "done"])])))
         purchases = sum(
             (_read_one("purchase.order", o, load=False).get("amount_total") or 0)
-            for o in registry.get("purchase.order").search([("state", "in", ["purchase", "done"])]))
-        stock_value = sum(
-            (_read_one("product.product", p, load=False).get("stock_value") or 0)
-            for p in registry.get("product.product").search([]))
+            for o in registry.get("purchase.order").search(_bd("purchase.order", [("state", "in", ["purchase", "done"])])))
+        if branch_id:
+            _pcost = {}
+            stock_value = 0.0
+            for qid in registry.get("stock.quant").search([("location_id", "in", list(_blocs))]):
+                qr = _read_one("stock.quant", qid, load=False)
+                _pid = qr.get("product_id")
+                if _pid not in _pcost:
+                    _pr = _read_one("product.product", _pid, load=False)
+                    _pcost[_pid] = _pr.get("avg_cost") or _pr.get("standard_price") or 0.0
+                stock_value += (qr.get("quantity") or 0.0) * (_pcost[_pid] or 0.0)
+        else:
+            stock_value = sum(
+                (_read_one("product.product", p, load=False).get("stock_value") or 0)
+                for p in registry.get("product.product").search([]))
         def _qty_at(pid, lid):
             if not lid:
                 return None
@@ -1056,6 +1095,8 @@ class AccountReport(BaseModel):
         low = 0
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
             r = _read_one("stock.reordering.rule", rid, load=False)
+            if not _rule_here(r):
+                continue
             prod = _read_one("product.product", r.get("product_id"), load=False)
             on_hand_q = _qty_at(r.get("product_id"), r.get("location_id"))
             if on_hand_q is None:
@@ -1068,7 +1109,7 @@ class AccountReport(BaseModel):
         for i in range(5, -1, -1):
             m = (today.replace(day=1) - datetime.timedelta(days=31 * i)).strftime("%Y-%m")
             by_month[m] = 0.0
-        for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]):
+        for o in registry.get("sale.order").search(_bd("sale.order", [("state", "in", ["sale", "done"])])):
             so = _read_one("sale.order", o, load=False)
             d = (so.get("date_order") or "")[:7]
             if d in by_month:
@@ -1076,7 +1117,7 @@ class AccountReport(BaseModel):
         # top products by sold quantity
         import collections
         top = collections.defaultdict(lambda: [0.0, 0.0])
-        for o in registry.get("sale.order").search([("state", "in", ["sale", "done"])]):
+        for o in registry.get("sale.order").search(_bd("sale.order", [("state", "in", ["sale", "done"])])):
             for lid in registry.get("sale.order.line").search([("order_id", "=", o)]):
                 ln = _read_one("sale.order.line", lid, load=False)
                 name = _read_one("product.product", ln.get("product_id"), load=False).get("name", "")
@@ -1089,6 +1130,8 @@ class AccountReport(BaseModel):
         low_list = []
         for rid in registry.get("stock.reordering.rule").search([("active", "=", True)]):
             r = _read_one("stock.reordering.rule", rid, load=False)
+            if not _rule_here(r):
+                continue
             prod = _read_one("product.product", r.get("product_id"), load=False)
             on_hand_q = _qty_at(r.get("product_id"), r.get("location_id"))
             if on_hand_q is None:
@@ -1119,17 +1162,23 @@ class AccountReport(BaseModel):
             mv = mv[0]
             if mv.get("state") != "posted":
                 continue
+            if branch_id and mv.get("branch_id") != branch_id:
+                continue
             d = (mv["date"] or "")[:7]
             if d in cf:
                 cf[d][0] += ln["debit"] or 0
                 cf[d][1] += ln["credit"] or 0
         recent = []
-        for aid in registry.get("audit.log").search([], order="id desc", limit=8):
+        _audit_dom = []
+        if branch_id:
+            _uids = registry.get("res.users").search([("branch_id", "=", branch_id)])
+            _audit_dom = [("user_id", "in", _uids)]
+        for aid in registry.get("audit.log").search(_audit_dom, order="id desc", limit=8):
             a = _read_one("audit.log", aid, load=False)
             recent.append({"action": a.get("action"), "model": a.get("model"),
                            "name": a.get("res_id"), "date": a.get("date")})
         cust = collections.defaultdict(float)
-        for oid in registry.get("sale.order").search([("state", "in", ["sale", "done"])]):
+        for oid in registry.get("sale.order").search(_bd("sale.order", [("state", "in", ["sale", "done"])])):
             o = _read_one("sale.order", oid, load=False)
             if o.get("partner_id"):
                 nm = _read_one("res.partner", o.get("partner_id"), load=False).get("name", "")
@@ -1149,11 +1198,11 @@ class AccountReport(BaseModel):
                 "low_stock": low,
             },
             "counts": {
-                "sale_orders": registry.get("sale.order").search_count([]),
-                "purchase_orders": registry.get("purchase.order").search_count([]),
-                "pickings": registry.get("stock.picking").search_count([]),
-                "production": registry.get("mrp.production").search_count([]),
-                "pos_orders": registry.get("pos.order").search_count([]),
+                "sale_orders": registry.get("sale.order").search_count(_bd("sale.order", [])),
+                "purchase_orders": registry.get("purchase.order").search_count(_bd("purchase.order", [])),
+                "pickings": registry.get("stock.picking").search_count(_bd("stock.picking", [])),
+                "production": registry.get("mrp.production").search_count(_bd("mrp.production", [])),
+                "pos_orders": registry.get("pos.order").search_count(_bd("pos.order", [])),
                 "products": registry.get("product.product").search_count([]),
             },
             "sales_by_month": [{"month": k, "amount": round(v, 2)} for k, v in by_month.items()],
@@ -1163,20 +1212,20 @@ class AccountReport(BaseModel):
         }
 
     @classmethod
-    def analytics(cls, days=30):
+    def analytics(cls, days=30, branch_id=None):
         """Sales analytics with current vs previous period comparison (cached 60s)."""
         days = int(days)
         now = time.time()
-        key = days
+        key = (days, branch_id or 0)
         ent = _ANALYTICS_CACHE.get(key)
         if ent and ent[0] > now:
             return ent[1]
-        result = cls._analytics_compute(days)
+        result = cls._analytics_compute(days, branch_id=branch_id)
         _ANALYTICS_CACHE[key] = (now + 60, result)
         return result
 
     @classmethod
-    def _analytics_compute(cls, days):
+    def _analytics_compute(cls, days, branch_id=None):
         """Sales analytics with current vs previous period comparison."""
         days = int(days)
         today = datetime.date.today()
@@ -1191,7 +1240,7 @@ class AccountReport(BaseModel):
             prev[p] = 0.0
         so = registry.get("sale.order")
         cur_total = prev_total = 0.0
-        for oid in so.search([("state", "in", ["sale", "done"])]):
+        for oid in so.search(([("state", "in", ["sale", "done"])] + ([("branch_id", "=", branch_id)] if branch_id else []))):
             o = _read_one("sale.order", oid, load=False)
             d = (o.get("date_order") or "")[:10]
             amt = o.get("amount_total") or 0
@@ -1207,7 +1256,7 @@ class AccountReport(BaseModel):
         # top products within current range
         top = collections.defaultdict(lambda: [0.0, 0.0])
         sol = registry.get("sale.order.line")
-        for oid in so.search([("state", "in", ["sale", "done"])]):
+        for oid in so.search(([("state", "in", ["sale", "done"])] + ([("branch_id", "=", branch_id)] if branch_id else []))):
             o = _read_one("sale.order", oid, load=False)
             d = (o.get("date_order") or "")[:10]
             if d not in cur:
@@ -1231,12 +1280,12 @@ class AccountReport(BaseModel):
         }
 
     @classmethod
-    def by_branch(cls):
+    def by_branch(cls, branch_id=None):
         """Per-branch performance: finished received, sold, orders, net."""
         Branch = registry.get("res.branch")
         SO = registry.get("sale.order")
         MO = registry.get("mrp.production")
-        branches = Branch.search([], limit=200) if Branch else []
+        branches = [branch_id] if (Branch and branch_id) else (Branch.search([], limit=200) if Branch else [])
         # aggregate sales
         sold = {}
         orders = {}
@@ -1261,7 +1310,7 @@ class AccountReport(BaseModel):
                 "صافي (مستلم - مبيعات)": round(received.get(bid, 0.0) - sold.get(bid, 0.0), 2),
             })
         # unassigned
-        if None in sold or None in received:
+        if not branch_id and (None in sold or None in received):
             rows.append({
                 "الفرع": "بدون فرع",
                 "مستلم (منتج نهائي)": round(received.get(None, 0.0), 2),
@@ -1272,12 +1321,12 @@ class AccountReport(BaseModel):
         return rows
 
     @classmethod
-    def dashboard(cls):
+    def dashboard(cls, branch_id=None):
         """Financial KPIs snapshot."""
         def bal_account(aid):
             if not aid:
                 return 0.0
-            d, c = cls._balance(aid)
+            d, c = cls._balance(aid, branch_id)
             return round(d - c, 2)
 
         def bal(field, code):
@@ -1290,9 +1339,9 @@ class AccountReport(BaseModel):
             return bal(None, "1000")
         inc = exp = 0.0
         for aid in registry.get("account.account").search([("user_type", "=", "income")]):
-            d, c = cls._balance(aid); inc += c - d
+            d, c = cls._balance(aid, branch_id); inc += c - d
         for aid in registry.get("account.account").search([("user_type", "=", "expense")]):
-            d, c = cls._balance(aid); exp += d - c
+            d, c = cls._balance(aid, branch_id); exp += d - c
         return {
             "cash": cash_bal(),
             "receivables": bal("receivable_account_id", "1200"),
@@ -1304,7 +1353,7 @@ class AccountReport(BaseModel):
         }
 
     @classmethod
-    def aging(cls, days=30):
+    def aging(cls, days=30, branch_id=None):
         """Receivables aging by due date buckets."""
         today = datetime.date.today()
         buckets = {"current": 0.0, "1-30": 0.0, "31-60": 0.0, "61-90": 0.0, "90+": 0.0}
@@ -1313,11 +1362,20 @@ class AccountReport(BaseModel):
             return []
         ar = [ar_id]
         _cache = {}
+        _bcache = {}
         for lid in registry.get("account.move.line").search(
                 [("account_id", "=", ar[0])]):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
             if not cls._move_posted(ln.get("move_id"), _cache):
                 continue
+            if branch_id:
+                _mvb = _bcache.get(ln.get("move_id"))
+                if _mvb is None:
+                    _mvr = registry.get("account.move").read(ln.get("move_id"), load=False) if ln.get("move_id") else []
+                    _mvb = _mvr[0].get("branch_id") if _mvr else None
+                    _bcache[ln.get("move_id")] = _mvb
+                if _mvb != branch_id:
+                    continue
             if ln.get("full_reconcile_id"):
                 continue
             due = ln["date_maturity"]
@@ -1339,7 +1397,7 @@ class AccountReport(BaseModel):
         return [{"bucket": k, "amount": round(v, 2)} for k, v in buckets.items()]
 
     @classmethod
-    def aging_payables(cls, days=30):
+    def aging_payables(cls, days=30, branch_id=None):
         """Payables aging by due date buckets (أعمار ديون الموردين)."""
         today = datetime.date.today()
         buckets = {"current": 0.0, "1-30": 0.0, "31-60": 0.0, "61-90": 0.0, "90+": 0.0}
@@ -1347,11 +1405,20 @@ class AccountReport(BaseModel):
         if not ap_id:
             return []
         _cache = {}
+        _bcache = {}
         for lid in registry.get("account.move.line").search(
                 [("account_id", "=", ap_id)]):
             ln = registry.get("account.move.line").read(lid, load=False)[0]
             if not cls._move_posted(ln.get("move_id"), _cache):
                 continue
+            if branch_id:
+                _mvb = _bcache.get(ln.get("move_id"))
+                if _mvb is None:
+                    _mvr = registry.get("account.move").read(ln.get("move_id"), load=False) if ln.get("move_id") else []
+                    _mvb = _mvr[0].get("branch_id") if _mvr else None
+                    _bcache[ln.get("move_id")] = _mvb
+                if _mvb != branch_id:
+                    continue
             if ln.get("full_reconcile_id"):
                 continue
             amt = (ln["credit"] or 0) - (ln["debit"] or 0)

@@ -90,6 +90,15 @@ class Handler(BaseHTTPRequestHandler):
             ids = [oid]
         if not model or not ids:
             return self._send(400, api.dumps({"error": "model and id required"}), "application/json")
+        # Auth required: /pdf must never expose invoices/orders of any branch
+        # to unauthenticated callers. Frontend passes ?token=<session token>.
+        _token = (qs.get("token") or [""])[0]
+        _session = api._session_user(_token) if _token else None
+        if _session is None:
+            return self._send(401, api.dumps({"error": "Authentication required"}), "application/json")
+        ids = api._restrict_ids(model, ids, _session)
+        if not ids:
+            return self._send(403, api.dumps({"error": "لا تملك صلاحية على هذا السجل"}), "application/json")
         try:
             Report = registry.get("ir.actions.report")
             QWebM = registry.get("ir.qweb")
@@ -234,13 +243,24 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, data, ctype)
 
     def _serve_print(self, rest):
+        from urllib.parse import parse_qs
         from . import printing
         parts = rest.split("/")
         if len(parts) != 2:
             return self._send(404, "not found", "text/plain")
         model, oid = parts
         try:
-            html_page = printing.render(model, int(oid))
+            oid_i = int(oid)
+        except ValueError:
+            return self._send(400, "invalid id", "text/plain")
+        _token = (parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "").get("token") or [""])[0]
+        _session = api._session_user(_token) if _token else None
+        if _session is None:
+            return self._send(401, "Authentication required", "text/plain")
+        if oid_i not in api._restrict_ids(model, [oid_i], _session):
+            return self._send(403, "لا تملك صلاحية على هذا السجل", "text/plain")
+        try:
+            html_page = printing.render(model, oid_i)
             return self._send(200, html_page, "text/html; charset=utf-8")
         except Exception as e:
             return self._send(500, f"<h3>خطأ في الطباعة: {e}</h3>",
