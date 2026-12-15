@@ -1831,6 +1831,7 @@ async function openPosScreen() {
   }
 
   function renderCart() {
+    try { if (window.__retStopCam) window.__retStopCam(); } catch (e) {}
     cartBox.innerHTML = "";
     cartBox.appendChild(el("h3", { style: "margin:0 0 8px" }, "🛒 الفاتورة"));
     let total = 0;
@@ -1891,6 +1892,11 @@ async function openPosScreen() {
   retBox.appendChild(retInput);
   const retBtn = el("button", { class: "btn danger", style: "width:100%;padding:12px;font-size:15px;margin-bottom:8px" }, "إنشاء أمر مرتجع");
   retBox.appendChild(retBtn);
+  const retCamBtn = el("button", { class: "btn primary", style: "width:100%;padding:12px;font-size:15px;margin-bottom:8px" }, "📷 مسح باركود الإيصال بالكاميرا");
+  retBox.appendChild(retCamBtn);
+  const retCamVideo = el("video", { class: "pos-cam-video", autoplay: "autoplay", playsinline: "playsinline", muted: "muted" });
+  const retCamWrap = el("div", { class: "pos-cam-wrap", style: "display:none;margin-bottom:8px" }, [retCamVideo]);
+  retBox.appendChild(retCamWrap);
   const retMsg = el("div", { style: "min-height:20px;font-weight:700;margin-bottom:8px" });
   retBox.appendChild(retMsg);
   const retList = el("div");
@@ -1913,8 +1919,8 @@ async function openPosScreen() {
     } catch (e) { retMsg.textContent = "خطأ في تحميل المرتجعات: " + e.message; retMsg.style.color = "var(--danger)"; }
   }
 
-  retBtn.onclick = async () => {
-    const code = retInput.value.trim();
+  async function createReturn(codeRaw) {
+    const code = String(codeRaw || "").trim();
     if (!code) { retMsg.textContent = "أدخل رقم الأمر أو امسح الإيصال"; retMsg.style.color = "var(--danger)"; return; }
     retBtn.disabled = true; retMsg.textContent = "";
     try {
@@ -1941,7 +1947,93 @@ async function openPosScreen() {
     } finally {
       retBtn.disabled = false;
     }
-  };
+  }
+  retBtn.onclick = () => createReturn(retInput.value);
+
+  /* 📷 camera scan of the original receipt barcode (branch customer return) */
+  let retCamStream = null, retCamTimer = null, retCamReader = null, retCamRunning = false;
+  let retLastCode = "", retLastCodeAt = 0;
+
+  function stopReturnCamera() {
+    retCamRunning = false;
+    if (retCamTimer) { clearInterval(retCamTimer); retCamTimer = null; }
+    if (retCamReader) { try { retCamReader.reset(); } catch (e) {} retCamReader = null; }
+    if (retCamStream) { retCamStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); retCamStream = null; }
+    try { retCamVideo.srcObject = null; } catch (e) {}
+    retCamWrap.style.display = "none";
+    retCamBtn.textContent = "📷 مسح باركود الإيصال بالكاميرا";
+  }
+  window.__retStopCam = stopReturnCamera;
+  window.__posStopCam = () => { try { stopReturnCamera(); } catch (e) {} try { stopCamera(); } catch (e) {} };
+
+  function onReturnCode(raw) {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    const now = Date.now();
+    if (code === retLastCode && now - retLastCodeAt < 1500) return;
+    retLastCode = code; retLastCodeAt = now;
+    retInput.value = code;
+    retMsg.textContent = "✔ تم مسح الإيصال: " + code + " — جاري إنشاء المرتجع…";
+    retMsg.style.color = "var(--ok)";
+    try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+    stopReturnCamera();
+    createReturn(code);
+  }
+
+  async function startReturnCamera() {
+    if (retCamRunning) { stopReturnCamera(); return; }
+    try { stopPosCamera(); } catch (e) {}
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      retMsg.textContent = "الكاميرا غير متاحة في هذا المتصفح — اكتب رقم الإيصال يدوياً";
+      retMsg.style.color = "var(--danger)";
+      return;
+    }
+    try {
+      retCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    } catch (e) {
+      retMsg.textContent = "تعذر فتح الكاميرا: " + (e.message || String(e)) + " — اكتب رقم الإيصال يدوياً (تأكد من فتح النظام عبر HTTPS على الهاتف)";
+      retMsg.style.color = "var(--danger)";
+      return;
+    }
+    retCamVideo.srcObject = retCamStream;
+    retCamWrap.style.display = "";
+    retCamRunning = true;
+    retCamBtn.textContent = "⏹ إيقاف الكاميرا";
+    retMsg.textContent = "وجّه الكاميرا لباركود إيصال البيع الأصلي…";
+    retMsg.style.color = "var(--muted)";
+    try { await retCamVideo.play(); } catch (e) {}
+    if ("BarcodeDetector" in window) {
+      let detector = null;
+      try { detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "qr_code"] }); } catch (e) { detector = null; }
+      if (detector) {
+        retCamTimer = setInterval(async () => {
+          if (!retCamRunning) return;
+          try {
+            const codes = await detector.detect(retCamVideo);
+            if (codes && codes.length) onReturnCode(codes[0].rawValue);
+          } catch (e) {}
+        }, 200);
+      }
+    }
+    if (!retCamTimer && window.ZXing && ZXing.BrowserMultiFormatReader) {
+      try {
+        retCamReader = new ZXing.BrowserMultiFormatReader();
+        const pr = retCamReader.decodeFromVideoElementContinuously(retCamVideo, (result, err) => {
+          if (result) onReturnCode(result.getText());
+        });
+        if (pr && pr.catch) pr.catch(() => {});
+      } catch (e) {
+        retMsg.textContent = "تعذر تشغيل قارئ الباركود — اكتب رقم الإيصال يدوياً";
+        retMsg.style.color = "var(--danger)";
+      }
+    }
+    if (!retCamTimer && !retCamReader) {
+      retMsg.textContent = "لا يوجد قارئ باركود متاح في هذا المتصفح — اكتب رقم الإيصال يدوياً";
+      retMsg.style.color = "var(--danger)";
+    }
+  }
+  retCamBtn.onclick = () => { if (retCamRunning) stopReturnCamera(); else startReturnCamera(); };
+  retInput.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); createReturn(retInput.value); } };
 
   loadReturns();
 
@@ -2159,6 +2251,7 @@ async function loadToday() {
 
   async function startCamera() {
     if (camRunning) { stopCamera(); return; }
+    try { if (window.__retStopCam) window.__retStopCam(); } catch (e) {}
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       scanMsg.textContent = "الكاميرا غير متاحة في هذا المتصفح — اكتب الباركود يدوياً";
       return;

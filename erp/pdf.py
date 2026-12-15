@@ -251,7 +251,18 @@ def build_report(values: dict, paperformat: dict = None) -> bytes:
         draw_text(width - margin_right - 8, title_y + 6, subtitle, reg, 8, colors.HexColor("#ecf0f1"), align="right")
     doc_no = doc.get("name") or doc.get("display_name") or ""
     draw_text(width - margin_right - 8, title_y + box_h / 2 - 2, doc_no, bold, 11, colors.white, align="right")
-    y = title_y - 6 * mm
+    if doc_model == "pos.order" and doc_no:
+        try:
+            from reportlab.graphics.barcode.code128 import Code128 as _Code128
+            _bc = _Code128(str(doc_no))
+            _bc.barHeight = 11 * mm
+            _bc.barWidth = 0.55
+            _bc.drawOn(c, width / 2 - _bc.width / 2, title_y - 13 * mm)
+            y = title_y - 15 * mm
+        except Exception:
+            y = title_y - 6 * mm
+    else:
+        y = title_y - 6 * mm
 
     # ---- Partners row ----
     partner_name = partner.get("name") or doc.get("partner_id_display") or ""

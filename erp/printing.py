@@ -321,7 +321,9 @@ def _wrap_print_page(html_content: str, title: str, company: dict = {}) -> str:
 <div class="page">
 {html_content}
 </div>
-<script>if(location.search.indexOf("autoprint")>=0){{setTimeout(window.print,350);}}</script>
+<script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+<script>try{{document.querySelectorAll(".pos-barcode").forEach(function(s){{try{{if(window.JsBarcode) JsBarcode(s,s.getAttribute("data-code")||"POS",{{format:"CODE128",displayValue:true,height:34,width:1.8,fontSize:11,margin:2}});}}catch(e){{}}}});}}catch(e){{}}
+if(location.search.indexOf("autoprint")>=0){{setTimeout(function(){{window.print();}},700);}}</script>
 </body></html>"""
 
 
@@ -437,6 +439,10 @@ def _fallback_render(model: str, oid: int) -> str:
     def ddate(d):
         return _date(d)
 
+    barcode_html = ""
+    if model == "pos.order":
+        barcode_html = '<div style="text-align:center;margin:2px 0 10px"><svg class="pos-barcode" data-code="' + esc(doc_name) + '" width="190" height="46"></svg></div>'
+
     # Pre-resolve product names for lines missing display name
     Product = registry.get("product.product")
     for l in lines:
@@ -481,6 +487,7 @@ def _fallback_render(model: str, oid: int) -> str:
     </div>
 
     <div style="border-bottom:2px solid #2c3e50;padding-bottom:14px;margin-bottom:22px;"></div>
+    {barcode_html}
 
     <!-- Partner boxes side by side: From (company) and To (customer) -->
     <div style="display:flex;gap:16px;margin-bottom:22px;">

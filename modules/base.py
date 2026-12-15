@@ -1287,6 +1287,7 @@ def setup():
             <div class="doc-number"><t t-esc="$doc.name"/></div>
         </div>
     </div>
+    <div style="text-align:center;margin:4px 0 8px"><svg class="pos-barcode" t-att-data-code="$doc.name" width="190" height="46"></svg></div>
 
     <div class="partners-row">
         <div class="partner-box">
