@@ -13,3 +13,6 @@ tunnel.err
 .env
 *.pem
 *.key
+tools/*.exe
+tools/downloads/
+backups-restic/

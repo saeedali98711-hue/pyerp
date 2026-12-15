@@ -3,3 +3,7 @@ waitress
 openpyxl
 cryptography
 pillow
+reportlab
+lxml
+arabic-reshaper
+python-bidi

@@ -1,0 +1,17 @@
+# PyERP reverse proxy (Caddy v2.11.9 - free, automatic HTTPS).
+# PyERP itself listens on 127.0.0.1:8069 (see start-*.bat).
+#
+# Local test (active below): browse https://localhost:8443
+# Caddy creates a local certificate for this - no domain needed.
+localhost:8443 {
+	reverse_proxy 127.0.0.1:8069
+}
+
+# Public server with a real domain (auto Let's Encrypt/ZeroSSL cert):
+# 1) Point your domain DNS A record to this PC's public IP.
+# 2) Uncomment the block below and replace the domain name.
+# 3) Open ports 80 and 443 in Windows Firewall / router.
+#
+# erp.yourcompany.com {
+#	reverse_proxy 127.0.0.1:8069
+# }
