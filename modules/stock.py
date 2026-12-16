@@ -468,6 +468,49 @@ class StockPicking(BaseModel):
         return True
 
     @classmethod
+    def action_create_transport_trip(cls, oid):
+        """Create a fleet transport trip linked to this done picking so the
+        warehouse can say exactly which vehicle/driver takes these products
+        to which branch."""
+        picking = cls.read(oid, load=False)[0]
+        if picking.get("state") != "done":
+            raise ValueError("يجب اعتماد إذن النقل أولاً قبل إنشاء رحلة النقل.")
+        if picking.get("picking_type") not in ("internal", "outgoing"):
+            raise ValueError("رحلة النقل متاحة لأذون النقل الداخلي أو الشحن فقط.")
+        branch_id = picking.get("branch_id") or cls._dest_branch_id(picking)
+        if not branch_id:
+            raise ValueError("لا يوجد فرع وجهة لهذا الإذن — حدّد الفرع في إذن النقل أولاً.")
+        dest_loc = picking.get("location_dest_id")
+        dest_name = ""
+        if dest_loc:
+            loc = registry.get("stock.location").read(dest_loc, load=False)
+            if loc:
+                dest_name = loc[0].get("complete_name") or loc[0].get("name") or ""
+        moves = registry.get("stock.move").search([("picking_id", "=", oid)])
+        weight = 0.0
+        desc_parts = []
+        for mid in moves:
+            mv = registry.get("stock.move").read(mid, load=False)[0]
+            prod = registry.get("product.product").read(mv["product_id"], load=False) \
+                if mv.get("product_id") else []
+            pname = prod[0].get("name") if prod else ""
+            desc_parts.append(f"{pname} × {mv['product_uom_qty'] or 0}")
+        Trip = registry.get("fleet.trip")
+        return Trip.create({
+            "vehicle_id": None,
+            "driver_id": None,
+            "trip_type": "transfer" if picking.get("picking_type") == "internal" else "delivery",
+            "picking_id": oid,
+            "dest_branch_id": branch_id,
+            "dest_name": dest_name or ("فرع رقم " + str(branch_id)),
+            "load_desc": "النقل لإذن " + (picking.get("name") or str(oid)) + ": " + ", ".join(desc_parts),
+            "load_weight": round(weight, 2),
+            "state": "planned",
+            "date_start": picking.get("scheduled_date") or None,
+            "notes": "رحلة نقل مُنشأة تلقائياً من إذن النقل #" + str(oid),
+        })
+
+    @classmethod
     def _dest_branch_id(cls, picking):
         if picking.get("branch_id"):
             return picking["branch_id"]
@@ -1503,6 +1546,28 @@ class StockRequisition(BaseModel):
             })
         Picking.action_confirm(pk)
         cls.write(rid, {"picking_id": pk, "location_id": src})
+        # Link a transport trip so the warehouse says exactly which
+        # vehicle/driver takes these products to the requesting branch.
+        try:
+            Trip = registry.get("fleet.trip")
+            if Trip:
+                locs = registry.get("stock.location").read(dest, load=False) if dest else []
+                dest_name = locs[0].get("complete_name") or locs[0].get("name") or "" if locs else ""
+                Trip.create({
+                    "vehicle_id": None,
+                    "driver_id": None,
+                    "trip_type": "transfer",
+                    "picking_id": pk,
+                    "requisition_id": rid,
+                    "dest_branch_id": r.get("branch_id"),
+                    "dest_name": dest_name or ("فرع رقم " + str(r.get("branch_id") or "")),
+                    "load_desc": "تسليم إنتاج للفرع " + (r["name"] or ""),
+                    "load_weight": 0.0,
+                    "state": "planned",
+                    "notes": "رحلة نقل مُنشأة تلقائياً من طلب النواقص " + (r["name"] or ""),
+                })
+        except Exception:
+            pass
         return pk
 
     @classmethod

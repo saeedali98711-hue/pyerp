@@ -123,8 +123,8 @@ class FleetTrip(BaseModel):
     _name = "fleet.trip"
     _description = "حركة / رحلة نقل"
     name = f.Char(string="رقم الرحلة", readonly=True)
-    vehicle_id = f.Many2one("fleet.vehicle", string="العربية", required=True)
-    driver_id = f.Many2one("fleet.driver", string="السائق", required=True)
+    vehicle_id = f.Many2one("fleet.vehicle", string="العربية")
+    driver_id = f.Many2one("fleet.driver", string="السائق")
     trip_type = f.Selection(
         [("delivery", "توصيل لفرع"), ("transfer", "نقل بين الفروع"),
          ("pickup", "استلام من مورد"), ("customer", "توصيل لعميل"),
@@ -136,6 +136,8 @@ class FleetTrip(BaseModel):
     dest_name = f.Char(string="إلى")
     load_desc = f.Char(string="وصف الحمولة")
     load_weight = f.Float(string="وزن الحمولة (كجم)", default=0.0)
+    picking_id = f.Many2one("stock.picking", string="إذن النقل المرتبط")
+    requisition_id = f.Many2one("stock.requisition", string="طلب النواقص المرتبط")
     state = f.Selection(
         [("planned", "مخططة"), ("on_trip", "جارية في الطريق"),
          ("done", "مكتملة"), ("cancelled", "ملغاة")],
@@ -363,3 +365,14 @@ class FleetReport(BaseModel):
             "by_driver": sorted(by_driver.values(), key=lambda x: -x["km"]),
             "alerts": sorted(alerts, key=lambda x: x["days_left"]),
         }
+
+
+def setup():
+    """سماح بالرحلة المخططة دون تحديد عربية/سائق (تُعَيَّن لاحقًا عند بدء الرحلة)."""
+    from erp import db
+    for col in ("vehicle_id", "driver_id"):
+        try:
+            db.execute(f'ALTER TABLE "fleet_trip" ALTER COLUMN "{col}" DROP NOT NULL')
+        except Exception:
+            # قاعدة حديثة (العمود قابل للإفراغ أصلاً) أو إصدار.sqlite لا يدعم التعديل — نُتجاهل بأمان
+            pass

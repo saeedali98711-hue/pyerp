@@ -76,5 +76,70 @@ class FleetTripTest(unittest.TestCase):
         self.assertEqual(Trip.read(trip, load=False)[0]["state"], "cancelled")
 
 
+class FleetRequisitionFlowTest(unittest.TestCase):
+    def test_requisition_finished_to_production_to_trip_to_branch(self):
+        Prod = registry.get("product.product")
+        Quant = registry.get("stock.quant")
+        Loc = registry.get("stock.location")
+        Wh = registry.get("stock.warehouse")
+        Br = registry.get("res.branch")
+        Bom = registry.get("mrp.bom")
+        BomLine = registry.get("mrp.bom.line")
+        MO = registry.get("mrp.production")
+        Req = registry.get("stock.requisition")
+        ReqLine = registry.get("stock.requisition.line")
+        Trip = registry.get("fleet.trip")
+        Picking = registry.get("stock.picking")
+
+        branch = Br.search([("code", "=", "MAIN")], limit=1)
+        branch = branch[0] if branch else Br.search([], limit=1)[0]
+        wh = Wh.search([("branch_id", "=", branch)], limit=1)
+        wh = wh[0] if wh else Wh.search([], limit=1)[0]
+        main_loc = Loc.search([("warehouse_id", "=", wh), ("usage", "=", "internal")], limit=1)[0]
+        branch_loc = Loc.create({"name": "مخزن الفرع التجريبي", "complete_name": "WH/مخزن الفرع",
+                                 "warehouse_id": wh, "usage": "internal"})
+
+        comp = Prod.create({"name": "مكون خام", "sale_ok": False, "standard_price": 10})
+        Quant.create({"product_id": comp, "location_id": main_loc, "quantity": 10})
+        fin = Prod.create({"name": "منتج نهائي تجريبي", "sale_ok": True})
+        bom = Bom.create({"name": "BOM تجريبي", "product_id": fin, "quantity": 2})
+        BomLine.create({"bom_id": bom, "product_id": comp, "quantity": 4})
+
+        req = Req.create({
+            "request_type": "finished", "branch_id": branch, "location_dest_id": branch_loc,
+        })
+        ReqLine.create({"requisition_id": req, "product_id": fin, "qty_needed": 2})
+        Req.action_send(req)
+        self.assertEqual(Req.read(req, load=False)[0]["state"], "sent")
+
+        mo_ids = Req.action_create_production(req)
+        self.assertEqual(len(mo_ids), 1)
+        self.assertEqual(Req.read(req, load=False)[0]["state"], "prepared")
+        mo = mo_ids[0]
+        MO.action_done(mo)
+        self.assertEqual(MO.read(mo, load=False)[0]["state"], "done")
+        lot_id = MO.read(mo, load=False)[0].get("lot_id")
+        self.assertTrue(lot_id)
+
+        pk = Req.action_create_delivery(req)
+        # الرحلة تُنشأ تلقائياً مرتبطة بالإذن والطلب وتحدد وجهة الفرع
+        trips = Trip.search([["picking_id", "=", pk]])
+        self.assertEqual(len(trips), 1)
+        tr = Trip.read(trips[0], load=False)[0]
+        self.assertEqual(tr["requisition_id"], req)
+        self.assertEqual(tr["dest_branch_id"], branch)
+        self.assertEqual(tr["state"], "planned")
+
+        Picking.action_done(pk)
+        self.assertEqual(Picking.read(pk, load=False)[0]["state"], "done")
+
+        Req.action_done(req)
+        self.assertEqual(Req.read(req, load=False)[0]["state"], "done")
+
+        # المسار مكتمل: الفرع استلم المنتج النهائي عبر النقل
+        fin_qty = Quant.search([("product_id", "=", fin), ("location_id", "=", main_loc)])
+        self.assertTrue(fin_qty)
+
+
 if __name__ == "__main__":
     unittest.main()

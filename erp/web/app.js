@@ -164,6 +164,7 @@ const APPS = [
   ]},
   { id: "fleet", title: "الحركة", icon: "🚚", menus: [
     { title: "📊 لوحة الحركة", custom: "fleet_dash", desc: "العربيات والسواقين الجاهزين وتكاليف الشهر" },
+    { title: "🔎 تتبع المسار السلعي", custom: "fleet_track", desc: "اتبع المنتج من طلب الفرع إلى التسليم" },
     { title: "🧾 حركات النقل", model: "fleet.trip", desc: "رحلات التوصيل والنقل وتكاليفها" },
     { title: "🚐 العربيات", model: "fleet.vehicle", desc: "أسطول النقل والتراخيص والعداد" },
     { title: "🧑‍✈️ السواقين", model: "fleet.driver", desc: "بيانات السائقين والرخص" },
@@ -2420,6 +2421,140 @@ async function openFleetDashboard() {
   }
 }
 
+async function openFleetTrack() {
+  stopPosCamera();
+  currentModel = null; currentMenuKey = "fleet_track";
+  renderSidebar(APPS.find(a => a.id === "fleet"));
+  const content = document.getElementById("content");
+  content.innerHTML = "";
+  const wrap = el("div", {}, el("div", { class: "empty" }, "جاري التحميل…"));
+  content.appendChild(wrap);
+  const STATE_AR = {
+    draft: "مسودة", sent: "مُرسل", prepared: "قيد التنفيذ", done: "مكتمل",
+    cancel: "ملغي", planned: "مخططة", on_trip: "في الطريق", cancelled: "ملغاة"
+  };
+  const TYPE_AR = { shortage: "نواقص", finished: "منتج نهائي", raw: "خامات أولية" };
+  const STEP_OK = "✔"; const STEP_PEND = "⏳"; const STEP_NONE = "⭕";
+  function step(state, doneStates) {
+    const s = (state || "").toString();
+    if (doneStates.includes(s)) return STEP_OK;
+    if (s === "draft" || s === "planned" || s === "sent") return STEP_PEND;
+    return STEP_NONE;
+  }
+  async function load() {
+    const raw = document.getElementById("ft-ref").value.trim();
+    if (!raw) { wrap.innerHTML = ""; wrap.appendChild(el("div", { class: "empty" }, "أدخل رقم طلب النواقص أو إذن النقل")); return; }
+    wrap.innerHTML = "";
+    wrap.appendChild(el("h3", { style: "margin:0 0 12px" }, "🔎 مسار المنتج — " + raw));
+    let req = null, pick = null, trip = null, mos = [];
+    try {
+      // Try requisition by ref
+      let rres = await rpc("stock.requisition", "search", [[["name", "=", raw]]]);
+      if (rres && rres.length) req = (await rpc("stock.requisition", "read", [rres[0]], { load: false }))[0];
+      else {
+        // Try picking by ref, then find its trip + requisition
+        let pres = await rpc("stock.picking", "search", [[["name", "=", raw]]]);
+        if (pres && pres.length) {
+          pick = (await rpc("stock.picking", "read", [pres[0]], { load: false }))[0];
+          let tres = await rpc("fleet.trip", "search", [[["picking_id", "=", pick.id]]]);
+          if (tres && tres.length) {
+            trip = (await rpc("fleet.trip", "read", [tres[0]], { load: false }))[0];
+            if (trip && trip.requisition_id) {
+              let r2 = await rpc("stock.requisition", "read", [trip.requisition_id[0]], { load: false });
+              if (r2 && r2.length) req = r2[0];
+            }
+          }
+        }
+      }
+      if (!req) { wrap.appendChild(el("div", { style: "color:#c00;padding:12px" }, "لم يُوجد طلب نواقص أو إذن نقل بالمرجع: " + raw)); return; }
+      if (req.production_ids) {
+        mos = await rpc("mrp.production", "read", [req.production_ids], { load: false });
+      }
+      if (!pick && req.picking_id) {
+        pick = await rpc("stock.picking", "read", [req.picking_id[0]], { load: false });
+        if (!trip) {
+          let tres = await rpc("fleet.trip", "search", [[["picking_id", "=", pick.id]]]);
+          if (tres && tres.length) trip = (await rpc("fleet.trip", "read", [tres[0]], { load: false }))[0];
+        }
+      }
+    } catch (e) { wrap.appendChild(el("div", { style: "color:#c00;padding:12px" }, "خطأ: " + (e.message || String(e)))); return; }
+
+    // header card: requisition
+    const card = el("div", { class: "card", style: "max-width:760px;margin-bottom:14px" });
+    card.appendChild(el("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" }, [
+      el("div", { style: "font-size:18px;font-weight:800" }, "📋 طلب النواقص: " + (req.name || "#" + req.id)),
+      el("span", { class: "status-badge st-" + (req.state || ""), style: "padding:2px 8px;border-radius:10px;font-size:11.5px;font-weight:700" }, STATE_AR[req.state] || req.state),
+    ]));
+    card.appendChild(el("div", { style: "color:var(--muted);font-size:13px;margin-bottom:8px" },
+      "الفرع: " + (req.branch_id ? ("فرع #" + req.branch_id) : "—") + "  |  النوع: " + (TYPE_AR[req.request_type] || req.request_type) + "  |  الحالة: " + (STATE_AR[req.state] || req.state)));
+    wrap.appendChild(card);
+
+    // steps chain
+    const steps = [];
+    steps.push({ title: "طلب النواقص أُنشئ من الفرع", state: req.state, done: ["sent","prepared","done"], detail: req.name });
+    steps.push({ title: "أُرسل الطلب للمخزن الرئيسي", state: req.state, done: ["prepared","done"], detail: req.state === "draft" ? "لم يُرسل بعد" : "مُرسل" });
+    let prodState = "—";
+    if (mos.length) prodState = mos.every(m => m.state === "done") ? "done" : (mos.some(m => m.state === "done") ? "partial" : mos[0].state);
+    steps.push({ title: "الإنتاج يُنفّذ ويسلّم منتج نهائي للمخزن", state: prodState, done: ["done"], detail: mos.length ? mos.map(m => (m.name || "#"+m.id) + "(" + STATE_AR[m.state] + ")").join(", ") : "لا أوامر إنتاج" });
+    const pickState = pick ? pick.state : "—";
+    steps.push({ title: "المخزن يُسلّم المنتجات عبر إذن نقل للفرع", state: pickState, done: ["done"], detail: pick ? (pick.name || "#"+pick.id) : "لم يُنشأ إذن نقل بعد" });
+    const tripState = trip ? trip.state : "—";
+    steps.push({ title: "رحلة النقل تحمل المنتجات للفرع (عربية + سائق)", state: tripState, done: ["done"], detail: trip ? ((trip.vehicle_id ? "عربية #"+trip.vehicle_id : "—") + " / " + (trip.driver_id ? "سائق #"+trip.driver_id : "—")) : "لم تُنشأ رحلة نقل بعد" });
+    steps.push({ title: "تسلّم الفرع المنتجات وأُكمل الطلب", state: req.state, done: ["done"], detail: req.state === "done" ? "تم التسليم للفرع" : "جاري التنفيذ" });
+
+    const chain = el("div", { style: "margin-bottom:14px" });
+    chain.appendChild(el("h4", { style: "margin:0 0 8px" }, "مسار السلعة (النهج):"));
+    steps.forEach((s, i) => {
+      const row = el("div", { style: "display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--border)" });
+      row.appendChild(el("div", { style: "font-size:16px;font-weight:700;min-width:24px" }, step(s.state, s.done)));
+      const info = el("div", { style: "flex:1" });
+      info.appendChild(el("div", { style: "font-weight:700;font-size:14px" }, s.title));
+      info.appendChild(el("div", { style: "color:var(--muted);font-size:12.5px" }, s.detail));
+      row.appendChild(info);
+      const badge = el("div", { style: "font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:10px" + (s.done.includes(s.state) ? ";background:#e7f7ec;color:#16a34a" : "") }, STATE_AR[s.state] || s.state);
+      row.appendChild(badge);
+      chain.appendChild(row);
+    });
+    wrap.appendChild(chain);
+
+    // production detail
+    if (mos.length) {
+      const pt = el("div", { style: "margin-top:14px" });
+      pt.appendChild(el("h4", { style: "margin:0 0 6px" }, "أوامر الإنتاج المرتبطة"));
+      const t = el("table", { class: "data" });
+      const thead = el("thead"); const hr = el("tr");
+      ["الأمر", "المنتج", "الكمية", "الحالة", "الدفعة"].forEach(h => hr.appendChild(el("th", {}, h)));
+      thead.appendChild(hr); t.appendChild(thead);
+      const tb = el("tbody");
+      mos.forEach(m => {
+        const tr = el("tr", { onclick: () => openForm("mrp.production", m.id, { title: "أمر إنتاج", model: "mrp.production" }) });
+        [m.name, m.product_id ? ("منتج #" + m.product_id) : "", m.quantity || 0, STATE_AR[m.state] || m.state, m.lot_id ? ("دفعة #" + m.lot_id) : "—"].forEach(v => tr.appendChild(el("td", {}, String(v))));
+        tb.appendChild(tr);
+      });
+      t.appendChild(tb); pt.appendChild(t); wrap.appendChild(pt);
+    }
+    // trip detail
+    if (trip) {
+      const tt = el("div", { style: "margin-top:14px" });
+      tt.appendChild(el("h4", { style: "margin:0 0 6px" }, "رحلة النقل المرتبطة"));
+      const info = el("div", { style: "color:var(--muted);font-size:13px;line-height:1.7" });
+      info.innerHTML = "الرحلة: " + (trip.name || "#" + trip.id) + "<br>الوجهة: " + (trip.dest_name || "—") + " (فرع #" + (trip.dest_branch_id || "—") + ")<br>الحالة: " + (STATE_AR[trip.state] || trip.state) + "<br>المسافة: " + (trip.distance || 0) + " كم | التكلفة: " + (trip.total_cost || 0);
+      tt.appendChild(info);
+      tt.appendChild(el("button", { class: "btn ok", onclick: () => openForm("fleet.trip", trip.id, { title: "رحلة النقل", model: "fleet.trip" }), style: "margin-top:8px" }, "افتح رحلة النقل"));
+      wrap.appendChild(tt);
+    }
+    wrap.appendChild(el("div", { style: "margin-top:14px" }, el("input", { id: "ft-ref", type: "text", placeholder: "أدخل رقم طلب نواقص (REQ/...) أو إذن نقل", style: "width:100%;padding:10px;border-radius:6px;border:1px solid var(--border)" })));
+    wrap.appendChild(el("button", { class: "btn primary", onclick: load, style: "margin-top:8px" }, "🔍 عرض المسار"));
+  }
+  // initial empty input
+  wrap.innerHTML = "";
+  wrap.appendChild(el("h3", { style: "margin:0 0 12px" }, "🔎 تتبع المسار السلعي (نهج السيستم)"));
+  wrap.appendChild(el("p", { style: "color:var(--muted);font-size:13px;margin-bottom:12px" },
+    "أدخل رقم طلب النواقص (مثل REQ/00001) أو رقم إذن النقل لمشاهدة المسار الكامل: طلب → إنتاج → إذن نقل → رحلة نقل → تسليم الفرع."));
+  wrap.appendChild(el("input", { id: "ft-ref", type: "text", placeholder: "أدخل رقم طلب نواقص (REQ/...) أو إذن نقل", style: "width:100%;padding:10px;border-radius:6px;border:1px solid var(--border);margin-bottom:8px" }));
+  wrap.appendChild(el("button", { class: "btn primary", onclick: load }, "🔍 عرض المسار"));
+}
+
 async function openBranchesDashboard() {
   currentModel = null; currentMenuKey = "branches_dash";
   renderSidebar(APPS.find(a => a.id === "branches"));
@@ -2688,7 +2823,7 @@ async function openList(menu) {
   if (menu.custom === "branch_wizard") return openBranchWizard();
   if (menu.custom === "lot_trace") return openLotTrace();
   if (menu.custom === "fleet_dash") return openFleetDashboard();
-  if (menu.custom === "branch_receipt") return openBranchReceipt();
+  if (menu.custom === "fleet_track") return openFleetTrack();  if (menu.custom === "branch_receipt") return openBranchReceipt();
   if (menu.report) return openReport(menu);
   if (menu.import) return openImport();
   if (menu.plan) return openPlan();
@@ -3330,6 +3465,7 @@ async function openForm(model, id, menu) {
   if (hasMethod(model, "action_create_receipt")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_receipt", menu) }, "إنشاء إذن استلام"));
   if (hasMethod(model, "action_create_invoice")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_invoice", menu) }, "إنشاء فاتورة"));
   if (hasMethod(model, "action_create_delivery")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_delivery", menu) }, "إنشاء شحن"));
+  if (hasMethod(model, "action_create_transport_trip")) foot.appendChild(el("button", { class: "btn ok", onclick: () => callAction("action_create_transport_trip", menu) }, "🚛 إنشاء رحلة نقل للفرع"));
   if (hasMethod(model, "action_register_payment")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_register_payment", menu) }, "تسجيل دفعة"));
   if (hasMethod(model, "action_create_credit_note")) foot.appendChild(el("button", { class: "btn danger", onclick: () => callAction("action_create_credit_note", menu) }, "إشعار دائن"));
   if (hasMethod(model, "action_reverse")) foot.appendChild(el("button", { class: "btn", onclick: () => callAction("action_reverse", menu) }, "قيد عكسي"));
@@ -4229,7 +4365,7 @@ async function doUnlink(id, menu) {
 const CUSTOM_METHODS = {
   "sale.order": ["action_confirm","action_create_delivery","action_create_invoice","action_register_payment","action_create_credit_note"],
   "purchase.order": ["action_confirm","action_create_receipt","action_create_bill","action_create_credit_note"],
-  "stock.picking": ["action_confirm","action_reserve","action_done"],
+  "stock.picking": ["action_confirm","action_reserve","action_done","action_create_transport_trip"],
   "stock.inventory": ["action_start","action_validate"],
   "stock.reordering.rule": ["action_order"],
   "stock.requisition": ["action_generate", "action_send", "action_fulfill", "action_create_production", "action_create_delivery", "action_done", "action_cancel"],
