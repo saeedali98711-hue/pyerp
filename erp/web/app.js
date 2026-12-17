@@ -1469,12 +1469,50 @@ async function openBranchReceipt() {
     wrap.innerHTML = "";
     wrap.appendChild(el("div", { class: "empty" }, "جاري تحميل التوريدات المعلّقة…"));
     await ensureBranch();
+    // نوع المستخدم: فرع له رقم فرع غير MAIN → يستلم توريداً إلى فرعه.
+    // المخزن الرئيسي / الأدمن (لا فرع أو فرع MAIN) → يستلم وارد موردين (incoming) ومرتجعات فروع (internal من فرع إلى الرئيسي).
+    let mainBranchId = null;
+    try {
+      const mbr = await rpc("res.branch", "search", [[["code", "=", "MAIN"]]], { limit: 1 });
+      if (mbr && mbr[0]) mainBranchId = mbr[0];
+    } catch (e) {}
+    const isBranchUser = !isAll && myBranch != null && myBranch != undefined && mainBranchId != null && Number(myBranch) !== mainBranchId;
     let rows = [];
     try {
-      const dom = [["picking_type", "=", "internal"], ["state", "not in", ["done", "cancel"]]];
-      if (myBranch && !isAll) dom.push(["branch_id", "=", myBranch]);
+      let dom;
+      if (isBranchUser) {
+        dom = [["picking_type", "=", "internal"], ["state", "not in", ["done", "cancel"]], ["branch_id", "=", myBranch]];
+      } else {
+        // المخزن الرئيسي: وارد موردين + تحويلات داخلية (تُFiltered أدناه لتبقى المرتجعات من فروع فقط)
+        dom = [["state", "not in", ["done", "cancel"]], ["picking_type", "in", ["incoming", "internal"]]];
+      }
       const ids = await rpc("stock.picking", "search", [dom], { limit: 80, order: "id desc" });
-      rows = ids.length ? await rpc("stock.picking", "read", [ids], { fields: ["id", "name", "origin", "state", "scheduled_date", "branch_id"] }) : [];
+      let recs = ids.length ? await rpc("stock.picking", "read", [ids], { fields: ["id", "name", "origin", "state", "scheduled_date", "branch_id", "location_dest_id", "picking_type"] }) : [];
+      if (!isBranchUser && mainBranchId != null) {
+        // احتفظ فقط بالتحويلات الداخلية التي وجهتها المخزن الرئيسي (مرتجع من فرع)، exclude التوصيلات لفروع أخرى
+        const filtered = [];
+        for (const r of recs) {
+          if (r.picking_type === "incoming") { filtered.push(r); continue; }
+          if (r.picking_type === "internal") {
+            const destBranch = asIdVal(r.branch_id);
+            const destLoc = asIdVal(r.location_dest_id);
+            let isReturnToMain = false;
+            if (destLoc) {
+              try {
+                const locs = await rpc("stock.location", "read", [[destLoc]], { fields: ["warehouse_id"] });
+                if (locs && locs[0] && locs[0].warehouse_id) {
+                  const whs = await rpc("stock.warehouse", "read", [[asIdVal(locs[0].warehouse_id)]], { fields: ["branch_id"] });
+                  const wb = whs && whs[0] ? asIdVal(whs[0].branch_id) : null;
+                  isReturnToMain = (wb == null || Number(wb) === mainBranchId);
+                }
+              } catch (e) { isReturnToMain = false; }
+            }
+            if (isReturnToMain) filtered.push(r);
+          }
+        }
+        recs = filtered;
+      }
+      rows = recs;
     } catch (e) {
       wrap.innerHTML = "";
       wrap.appendChild(el("div", { class: "empty" }, "خطأ: " + e.message));
@@ -1482,20 +1520,25 @@ async function openBranchReceipt() {
     }
     wrap.innerHTML = "";
     const head = el("div", { style: "display:flex;align-items:center;gap:8px;margin-bottom:12px" }, [
-      el("div", { class: "card-desc" }, "اختر التوريدة الواصلة ثم امسح منتجاتها واحداً واحداً بالكاميرا — كل مسحة تزود العدد."),
+      el("div", { class: "card-desc" }, isBranchUser ? "اختر التوريدة الواصلة إلى فرعك ثم امسح منتجاتها واحداً واحداً بالكاميرا — كل مسحة تزود العدد." : "اختر التوريدة (وارد مورد أو مرتجع فرع) ثم امسح منتجاتها واحداً واحداً بالكاميرا — كل مسحة تزود العدد."),
       el("div", { class: "spacer" }),
       el("button", { class: "btn sm", onclick: () => showList() }, "↻ تحديث"),
     ]);
     wrap.appendChild(head);
     if (!rows.length) {
-      wrap.appendChild(el("div", { class: "empty" }, "لا توجد توريدات معلّقة في انتظار الاستلام 📭"));
+      wrap.appendChild(el("div", { class: "empty" }, isBranchUser ? "لا توجد توريدات معلّقة في انتظار الاستلام إلى فرعك 📭" : "لا توجد توريدات أو مرتجعات معلّقة في انتظار الاستلام 📭"));
       return;
     }
     rows.forEach(r => {
+      const typeLabel = r.picking_type === "incoming" ? "📦 وارد من مورد" : (r.picking_type === "internal" ? "🔄 مرتجع من فرع" : "📋 إذن نقل");
       wrap.appendChild(el("div", { class: "rc-list-card" }, [
         el("div", { class: "rc-main" }, [
           el("div", { style: "font-weight:800;font-size:16px" }, r.name || ("إذن #" + r.id)),
-          el("div", { class: "card-desc" }, [(r.origin ? ("الأصل: " + r.origin + " · ") : ""), (r.scheduled_date || "")]),
+          el("div", { class: "card-desc", style: "display:flex;gap:10px;flex-wrap:wrap" }, [
+            el("span", { style: "font-weight:700;font-size:12px" }, typeLabel),
+            el("span", { style: "font-size:12px;color:var(--muted)" }, (r.origin ? ("المصدر: " + r.origin + " · ") : "")),
+            el("span", { style: "font-size:12px;color:var(--muted)" }, (r.scheduled_date || "")),
+          ]),
         ]),
         el("button", { class: "btn primary", onclick: () => showScan(r.id) }, "📥 استلام"),
       ]));

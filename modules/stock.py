@@ -524,9 +524,24 @@ class StockPicking(BaseModel):
         return whs[0].get("branch_id") if whs else None
 
     @classmethod
+    def _source_branch_id(cls, picking):
+        """فرع موقع الإرسال (مستودع المصدر) — يُستخدم للتعرف على مرتجع من فرع."""
+        src = picking.get("location_id")
+        if not src:
+            return None
+        locs = registry.get("stock.location").read(src, load=False)
+        if not locs or not locs[0].get("warehouse_id"):
+            return None
+        whs = registry.get("stock.warehouse").read(locs[0]["warehouse_id"], load=False)
+        return whs[0].get("branch_id") if whs else None
+
+    @classmethod
     def action_receive_confirm(cls, oid, counts=None):
-        """Branch phone receipt: apply physically scanned counts to an
-        internal transfer destined to a branch, then close the picking.
+        """إستلام كميات مسحوبة وتثبيت الإذن.
+        السيناريوهات المدعومة:
+          1. internal: المخزن الرئيسي يسلم للفرع — الفرع يستلم توريداً (موجود سابقاً).
+          2. incoming: المورد يسلم خامات أولية (غذائية / تعبئة وتغليف) للمخزن الرئيسي.
+          3. internal من فرع إلى الرئيسي: الشركة تستلم مرتجع بضاعة من الفرع.
         counts items: {"product_id": id, "lot_id": id|None, "qty": n}.
         Expected moves that were not scanned are zeroed (nothing moves
         for them); scanned products/lots not expected create extra moves.
@@ -541,12 +556,24 @@ class StockPicking(BaseModel):
         picking = found[0]
         if picking.get("state") in ("done", "cancel"):
             raise ValueError("تم اعتماد أو إلغاء هذا الإذن من قبل — لا يمكن استلامه مرة أخرى.")
-        if picking.get("picking_type") != "internal":
-            raise ValueError("استلام الفرع متاح فقط لتحويلات النقل الداخلي الواردة إلى الفرع.")
-        branch_id = cls._dest_branch_id(picking)
-        if not branch_id:
-            raise ValueError("هذا الإذن ليس توريدة لفرع — أذونات الفروع تُنشأ من طلبات النواقص أو تسليم الإنتاج.")
+        ptype = picking.get("picking_type")
+        if ptype not in ("internal", "incoming"):
+            raise ValueError("الاستلام متاح لأذون الاستلام من الموردين (وارد) أو تحويلات النقل الداخلي فقط.")
         src = picking.get("location_id")
+        dst = picking.get("location_dest_id")
+        if not src or not dst or src == dst:
+            raise ValueError("حدد مخزن الإرسال ومخزن الوجهة على الإذن أولاً.")
+        dest_branch = cls._dest_branch_id(picking)
+        src_branch = cls._source_branch_id(picking)
+        if ptype == "internal":
+            if dest_branch:
+                # المخزن الرئيسي يسلم للفرع — الفرع يستلم توريداً وارداً إلى فرعه
+                pass
+            elif src_branch:
+                # الفرع يسلم مرتجعاً للمخزن الرئيسي — الشركة تستلم المرتجع من الفرع
+                pass
+            else:
+                raise ValueError("تحويل داخلي غير مرتبط بفرع — لا يمكن استلامه عبر شاشة الاستلام هذه.")
         dst = picking.get("location_dest_id")
         if not src or not dst or src == dst:
             raise ValueError("حدد مخزن الإرسال ومخزن الفرع (الوجهة) على الإذن أولاً.")
@@ -694,11 +721,11 @@ class StockPicking(BaseModel):
             _apply_move(None, pid, lot, qty, 0.0,
                         "استلام فرع - منتج إضافي " + (picking.get("name") or ""))
         vals = {"state": "done"}
-        if not picking.get("branch_id") and branch_id:
-            vals["branch_id"] = branch_id
+        if not picking.get("branch_id") and dest_branch:
+            vals["branch_id"] = dest_branch
         cls.write(oid, vals)
         return {"picking_id": oid, "picking": picking.get("name") or "",
-                "branch_id": branch_id, "state": "done",
+                "branch_id": dest_branch, "state": "done",
                 "received": received, "shortages": shortages,
                 "extra_lines": len(extra),
                 "total_counted": round(sum(e["qty"] for e in received), 3)}

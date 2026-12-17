@@ -579,14 +579,29 @@ def _call_kw_inner(model, method, args, kwargs, session=None):
         if _ok_receive and not _is_admin(session):
             _pk = cls.read([_as_int(args[0])], load=False)
             _pk_branch = _pk[0].get("branch_id") if _pk else None
-            if not _pk_branch and _pk and _pk[0].get("location_dest_id"):
-                _locs = registry.get("stock.location").read(
-                    _pk[0]["location_dest_id"], load=False)
-                if _locs and _locs[0].get("warehouse_id"):
-                    _whs = registry.get("stock.warehouse").read(
-                        _locs[0]["warehouse_id"], load=False)
-                    _pk_branch = _whs[0].get("branch_id") if _whs else None
-            _ok_receive = bool(_sess_branch) and _as_int(_pk_branch) == _as_int(_sess_branch)
+            ptype = _pk[0].get("picking_type") if _pk else None
+            _sess_br = _as_int(_sess_branch) if _sess_branch else None
+            if ptype == "incoming":
+                # استلام خامات أولية من موردين: المخزن الرئيسي (لا فرع) أو فرع MAIN
+                _ok_receive = (_sess_br is None or _sess_br == _main_branch) and \
+                              (_pk_branch is None or _pk_branch == _main_branch)
+            elif ptype == "internal":
+                # حلّ فرع الوجهة من مستودع الوجهة إذا لم يُحدّد على الإذن
+                if not _pk_branch and _pk and _pk[0].get("location_dest_id"):
+                    _locs = registry.get("stock.location").read(
+                        _pk[0]["location_dest_id"], load=False)
+                    if _locs and _locs[0].get("warehouse_id"):
+                        _whs = registry.get("stock.warehouse").read(
+                            _locs[0]["warehouse_id"], load=False)
+                        _pk_branch = _whs[0].get("branch_id") if _whs else None
+                if _pk_branch and _sess_br == _pk_branch:
+                    # الفرع يستلم توريداً وارداً إلى فرعه
+                    _ok_receive = True
+                elif (_sess_br is None or _sess_br == _main_branch):
+                    # المخزن الرئيسي يستلم مرتجعاً من فرع (內部 من فرع إلى الرئيسي)
+                    _ok_receive = True
+                else:
+                    _ok_receive = False
         if not _ok_receive:
             raise ApiError("استلام التوريدة للأدمن أو لمستخدم الفرع المستلم نفسه فقط", 403)
     elif _is_branch_session and model == "stock.picking" and \
